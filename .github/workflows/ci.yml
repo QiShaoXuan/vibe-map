@@ -16,8 +16,8 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install TypeScript compiler for check & build
-        run: npm install --no-save typescript
+      - name: Install TypeScript 6 compiler for check & build
+        run: npm install --no-save typescript@6
 
       - name: Typecheck
         run: npm run typecheck

@@ -1,5 +1,5 @@
 {
-  "name": "vibe-map",
+  "name": "@7sx/vibe-map",
   "version": "0.1.0",
   "description": "Local 3D architectural code-city map with AAI scoring, Git history replay, and live AI edit tracking.",
   "license": "MIT",

@@ -12,7 +12,7 @@ description: >-
 
 将任意本地代码仓库启动为可交互的 3D 轴测代码城市（12 种建筑风格、AAI 公理化评分、Git 历史回放、AI 实时读写动效与镜头跟随、独立 A1 SVG+PDF 导出），支持**多项目并行监听**与 **AI 修改后自动同步更新**。
 
-基于零依赖预构建包，直接通过 `npx -y github:QiShaoXuan/vibe-map` 运行，**无需 `git clone`、无需 `npm install`**（仅需 Node >= 20）。
+基于零依赖预构建包，直接通过 `npx -y @7sx/vibe-map` 运行，**无需 `git clone`、无需 `npm install`**（仅需 Node >= 20；未发版或离线镜像回退可用 `npx -y github:QiShaoXuan/vibe-map`）。
 
 ---
 
@@ -26,11 +26,11 @@ description: >-
 
 ```bash
 # 启动当前目录
-npx -y github:QiShaoXuan/vibe-map
+npx -y @7sx/vibe-map
 
 # 启动指定目录（支持省略 start，也支持可选 --port）
-npx -y github:QiShaoXuan/vibe-map /path/to/repo-a
-npx -y github:QiShaoXuan/vibe-map /path/to/repo-b --port 4175
+npx -y @7sx/vibe-map /path/to/repo-a
+npx -y @7sx/vibe-map /path/to/repo-b --port 4175
 ```
 
 命令会自动完成：
@@ -51,12 +51,12 @@ VibeMap 采用 **1 实例 = 1 仓库** 隔离设计，每个实例拥有独立�
 
 ```bash
 # 查看当前所有运行中的 VibeMap 实例
-npx -y github:QiShaoXuan/vibe-map list
+npx -y @7sx/vibe-map list
 
 # 停止指定仓库、指定端口或全部实例
-npx -y github:QiShaoXuan/vibe-map stop /path/to/repo-a
-npx -y github:QiShaoXuan/vibe-map stop 4175
-npx -y github:QiShaoXuan/vibe-map stop --all
+npx -y @7sx/vibe-map stop /path/to/repo-a
+npx -y @7sx/vibe-map stop 4175
+npx -y @7sx/vibe-map stop --all
 ```
 
 ---
@@ -82,7 +82,7 @@ npx -y github:QiShaoXuan/vibe-map stop --all
 当用户只想要某仓库或模块的 AAI / IND / INF 架构指标时，可直接运行无头复算命令：
 
 ```bash
-npx -y github:QiShaoXuan/vibe-map inspect /path/to/repo [moduleA moduleB ...]
+npx -y @7sx/vibe-map inspect /path/to/repo [moduleA moduleB ...]
 ```
 
 ---

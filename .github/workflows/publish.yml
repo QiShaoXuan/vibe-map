@@ -35,8 +35,8 @@ jobs:
             exit 1
           fi
 
-      - name: Install TypeScript compiler for check & build
-        run: npm install --no-save typescript
+      - name: Install TypeScript 6 compiler for check & build
+        run: npm install --no-save typescript@6
 
       - name: Typecheck, build & test
         run: |

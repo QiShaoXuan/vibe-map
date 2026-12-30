@@ -256,11 +256,11 @@ async function main() {
   if (cmd === '-h' || cmd === '--help' || cmd === 'help') {
     console.log([
       'VibeMap CLI 用法：',
-      '  npx -y github:QiShaoXuan/vibe-map [仓库路径] [--port 端口号] [--no-session-watch]',
-      '  npx -y github:QiShaoXuan/vibe-map start [仓库路径] [--port 端口号]',
-      '  npx -y github:QiShaoXuan/vibe-map list',
-      '  npx -y github:QiShaoXuan/vibe-map stop <仓库路径|端口号|--all>',
-      '  npx -y github:QiShaoXuan/vibe-map inspect [仓库路径] [模块路径 ...]',
+      '  npx -y @7sx/vibe-map [仓库路径] [--port 端口号] [--no-session-watch]',
+      '  npx -y @7sx/vibe-map start [仓库路径] [--port 端口号]',
+      '  npx -y @7sx/vibe-map list',
+      '  npx -y @7sx/vibe-map stop <仓库路径|端口号|--all>',
+      '  npx -y @7sx/vibe-map inspect [仓库路径] [模块路径 ...]',
     ].join('\n'))
     return
   }

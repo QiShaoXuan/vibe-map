@@ -18,21 +18,21 @@ Start a VibeMap for <folder-path> using https://raw.githubusercontent.com/QiShao
 
 ```bash
 # 启动当前目录（自动分配 4174+ 空闲端口，同仓库已运行时自动复用）
-npx -y github:QiShaoXuan/vibe-map
+npx -y @7sx/vibe-map
 
 # 启动指定目录（支持同时启动多个项目）
-npx -y github:QiShaoXuan/vibe-map /path/to/repo-a
-npx -y github:QiShaoXuan/vibe-map /path/to/repo-b --port 4175
+npx -y @7sx/vibe-map /path/to/repo-a
+npx -y @7sx/vibe-map /path/to/repo-b --port 4175
 
 # 查看当前所有运行中的实例
-npx -y github:QiShaoXuan/vibe-map list
+npx -y @7sx/vibe-map list
 
 # 停止指定仓库、端口或全部实例
-npx -y github:QiShaoXuan/vibe-map stop /path/to/repo-a
-npx -y github:QiShaoXuan/vibe-map stop --all
+npx -y @7sx/vibe-map stop /path/to/repo-a
+npx -y @7sx/vibe-map stop --all
 
 # 无头复算仓库与指定模块 AAI 指标
-npx -y github:QiShaoXuan/vibe-map inspect /path/to/repo src/lib
+npx -y @7sx/vibe-map inspect /path/to/repo src/lib
 ```
 
 ### 方式 C：安装为本地全局 Skill（以后无需每次传链接）
