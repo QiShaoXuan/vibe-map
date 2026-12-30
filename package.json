@@ -1,12 +1,12 @@
 {
   "name": "@7sx/vibe-map",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local 3D architectural code-city map with AAI scoring, Git history replay, and live AI edit tracking.",
   "license": "MIT",
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "https://github.com/QiShaoXuan/vibe-map.git"
+    "url": "git+https://github.com/QiShaoXuan/vibe-map.git"
   },
   "homepage": "https://github.com/QiShaoXuan/vibe-map#readme",
   "bugs": {
@@ -16,7 +16,7 @@
     "access": "public"
   },
   "bin": {
-    "vibe-map": "./scripts/vibemap-ctl.mjs"
+    "vibe-map": "scripts/vibemap-ctl.mjs"
   },
   "files": [
     "dist",
