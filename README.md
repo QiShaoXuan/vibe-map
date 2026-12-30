@@ -2,7 +2,7 @@
 
 > Inspired by CrommaCode's VibeMap · npm: [`@7sx/vibe-map`](https://www.npmjs.com/package/@7sx/vibe-map)
 
-把本地代码仓库渲染成可交互、可回放 Git 历史、支持 AI 实时读写动效与镜头跟随、可导出横向 A1 图纸（独立 SVG + PDF）的三维轴测代码城市。全仓采用 **TypeScript 模块化架构**，零第三方运行依赖（已预构建 `dist/` 纯 JS 产物，支持 `npx` 开箱直跑，仅需 Node >= 20）。
+把本地代码仓库渲染成可交互、可回放 Git 历史、**支持 AI 实时读写动效与镜头跟随**、可导出横向 A1 图纸（独立 SVG + PDF）的三维轴测代码城市。全仓采用 TypeScript 模块化架构，零第三方运行依赖（已预构建 `dist/` 纯 JS 产物，支持 `npx` 开箱直跑，仅需 Node >= 20）。
 
 ## 一句话启动（Agent Skill / `npx`）
 
