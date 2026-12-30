@@ -12,13 +12,13 @@
 
 ```text
 # 针对当前项目
-Start a VibeMap for this project using https://raw.githubusercontent.com/QiShaoXuan/vibe-map/main/SKILL.md
+Start a VibeMap for this project using https://unpkg.com/@7sx/vibe-map/SKILL.md
 
 # 针对指定目录
-Start a VibeMap for <folder-path> using https://raw.githubusercontent.com/QiShaoXuan/vibe-map/main/SKILL.md
+Start a VibeMap for <folder-path> using https://unpkg.com/@7sx/vibe-map/SKILL.md
 
 # 中文版
-用 https://raw.githubusercontent.com/QiShaoXuan/vibe-map/main/SKILL.md 为 <目录路径> 启动一个 VibeMap
+用 https://unpkg.com/@7sx/vibe-map/SKILL.md 为 <目录路径> 启动一个 VibeMap
 ```
 
 ### 方式 B：终端直接 `npx` 启动（无需 clone / `npm install`）
