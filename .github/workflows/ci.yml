@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install TypeScript compiler for check & build
+        run: npm install --no-save typescript
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build dist artifacts
+        run: npm run build
+
+      - name: Run tests
+        run: npm test
+
+      - name: Verify npm package contents
+        run: npm pack --dry-run
