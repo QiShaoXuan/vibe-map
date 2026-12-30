@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// VibeMap 一键启停与多项目实例管理脚本（零依赖，供 Agent Skill 直接调用）。
+// VibeMap 一键启停与多项目实例管理脚本（零依赖，支持 npx 直接运行与 Agent Skill 调用）。
 // 用法：
-//   node scripts/vibemap-ctl.mjs start [repoPath] [--port 4174] [--no-session-watch]
-//   node scripts/vibemap-ctl.mjs list
-//   node scripts/vibemap-ctl.mjs stop [repoPath|port|--all]
+//   vibe-map [repoPath] [--port 4174] [--no-session-watch]
+//   vibe-map start [repoPath] [--port 4174] [--no-session-watch]
+//   vibe-map list
+//   vibe-map stop <repoPath|port|--all>
+//   vibe-map inspect [repoPath] [moduleA ...]
 import { spawn, spawnSync } from 'node:child_process'
 import {
   closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync,
@@ -99,17 +101,29 @@ async function pruneRegistry() {
   return alive
 }
 
+function resolveRuntimeEntry(relJs, relTs) {
+  const built = join(VIBEMAP_ROOT, relJs)
+  if (existsSync(built)) return built
+  const src = join(VIBEMAP_ROOT, relTs)
+  if (existsSync(src)) return src
+  throw new Error(`缺少运行入口：${relJs}`)
+}
+
 function ensureBuilt() {
   const indexHtml = join(VIBEMAP_ROOT, 'dist', 'public', 'ui', 'index.html')
-  if (existsSync(indexHtml)) return
+  const serverJs = join(VIBEMAP_ROOT, 'dist', 'server', 'server.js')
+  if (existsSync(indexHtml) && existsSync(serverJs)) return
   const buildScript = join(VIBEMAP_ROOT, 'scripts', 'build.ts')
+  if (!existsSync(buildScript)) {
+    throw new Error('缺少构建产物 dist/，请重新安装或构建 vibe-map')
+  }
   const res = spawnSync(process.execPath, [buildScript], {
     cwd: VIBEMAP_ROOT,
     stdio: 'pipe',
     encoding: 'utf8',
   })
   if (res.status !== 0) {
-    throw new Error(`构建前端产物失败：${(res.stderr || res.stdout || '').trim()}`)
+    throw new Error(`构建产物失败：${(res.stderr || res.stdout || '').trim()}`)
   }
 }
 
@@ -154,7 +168,7 @@ async function cmdStart(args) {
   ensureStateDir()
   const logPath = join(STATE_DIR, `vibemap-${port}.log`)
   const logFd = openSync(logPath, 'a')
-  const serverEntry = join(VIBEMAP_ROOT, 'src', 'server', 'server.ts')
+  const serverEntry = resolveRuntimeEntry('dist/server/server.js', 'src/server/server.ts')
   const env = { ...process.env, PORT: String(port) }
   if (noSessionWatch) env.VIBEMAP_NO_SESSION_WATCH = '1'
 
@@ -226,21 +240,37 @@ async function cmdStop(args) {
   console.log(JSON.stringify({ stoppedCount: stopped.length, stopped, remainingCount: remaining.length }, null, 2))
 }
 
+function cmdInspect(args) {
+  ensureBuilt()
+  const inspectEntry = resolveRuntimeEntry('dist/server/inspect.js', 'src/server/inspect.ts')
+  const res = spawnSync(process.execPath, [inspectEntry, ...args], {
+    cwd: process.cwd(),
+    stdio: 'inherit',
+  })
+  process.exit(res.status ?? 0)
+}
+
 async function main() {
-  const [cmd, ...rest] = process.argv.slice(2)
-  if (!cmd || cmd === '-h' || cmd === '--help') {
+  const argv = process.argv.slice(2)
+  const [cmd, ...rest] = argv
+  if (cmd === '-h' || cmd === '--help' || cmd === 'help') {
     console.log([
-      'VibeMap 管控脚本用法：',
-      '  node scripts/vibemap-ctl.mjs start [仓库路径] [--port 端口号] [--no-session-watch]',
-      '  node scripts/vibemap-ctl.mjs list',
-      '  node scripts/vibemap-ctl.mjs stop <仓库路径|端口号|--all>',
+      'VibeMap CLI 用法：',
+      '  npx -y github:QiShaoXuan/vibe-map [仓库路径] [--port 端口号] [--no-session-watch]',
+      '  npx -y github:QiShaoXuan/vibe-map start [仓库路径] [--port 端口号]',
+      '  npx -y github:QiShaoXuan/vibe-map list',
+      '  npx -y github:QiShaoXuan/vibe-map stop <仓库路径|端口号|--all>',
+      '  npx -y github:QiShaoXuan/vibe-map inspect [仓库路径] [模块路径 ...]',
     ].join('\n'))
     return
   }
+  if (!cmd) return cmdStart([])
   if (cmd === 'start') return cmdStart(rest)
   if (cmd === 'list') return cmdList()
   if (cmd === 'stop') return cmdStop(rest)
-  throw new Error(`未知子命令：${cmd}`)
+  if (cmd === 'inspect') return cmdInspect(rest)
+  // 省略 start 子命令时（如直接传目录或 --port），默认按 start 处理。
+  return cmdStart(argv)
 }
 
 main().catch(err => {

@@ -1,15 +1,26 @@
 {
   "name": "vibe-map",
-  "private": true,
+  "version": "0.1.0",
+  "description": "Local 3D architectural code-city map with AAI scoring, Git history replay, and live AI edit tracking.",
+  "license": "MIT",
   "type": "module",
+  "bin": {
+    "vibe-map": "./scripts/vibemap-ctl.mjs"
+  },
+  "files": [
+    "dist",
+    "scripts/vibemap-ctl.mjs",
+    "SKILL.md",
+    "README.md"
+  ],
   "scripts": {
     "build": "node scripts/build.ts",
     "typecheck": "node scripts/build.ts --check",
-    "start": "node src/server/server.ts",
-    "inspect": "node src/server/inspect.ts",
+    "start": "node dist/server/server.js",
+    "inspect": "node dist/server/inspect.js",
     "test": "node --test tests/**/*.test.ts"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=20"
   }
 }

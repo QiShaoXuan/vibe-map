@@ -2,60 +2,61 @@
 
 > Inspired by CrommaCode's VibeMap.
 
-把本地代码仓库渲染成可交互、可回放 Git 历史、支持 AI 实时读写动效与镜头跟随、可导出横向 A1 图纸（独立 SVG + PDF）的三维轴测代码城市。全仓采用 **TypeScript 模块化架构**，零第三方运行依赖（Node >= 22 开箱运行，仓库已附带预构建浏览器产物 `dist/public/`）。
+把本地代码仓库渲染成可交互、可回放 Git 历史、支持 AI 实时读写动效与镜头跟随、可导出横向 A1 图纸（独立 SVG + PDF）的三维轴测代码城市。全仓采用 **TypeScript 模块化架构**，零第三方运行依赖（已预构建 `dist/` 纯 JS 产物，支持 `npx` 开箱直跑，仅需 Node >= 20）。
 
-## Agent 一句话启动（推荐）
+## 一句话启动（`npx` / Agent Skill）
 
-无需提前安装，直接把下面这句话发给任意支持联网的 Agent（Claude Code / Codex / Antigravity / Cursor 等），即可自动拉取并启动：
+### 方式 A：直接让 Agent 一句话启动（无需提前安装）
+
+直接把下面这句话发给任意支持联网的 Agent（Claude Code / Codex / Antigravity / Cursor 等）：
 
 ```text
 Start a VibeMap for <folder-path> using https://raw.githubusercontent.com/QiShaoXuan/vibe-map/main/SKILL.md
 ```
 
-也可以手动一次性安装到全局 Skill 目录（无需 `npm install`，仅需 Node >= 22）：
+### 方式 B：终端直接 `npx` 启动（无需 clone / `npm install`）
 
 ```bash
-# Antigravity / 通用 Agent（~/.agents/skills）
-git clone https://github.com/QiShaoXuan/vibe-map.git ~/.agents/skills/vibemap
+# 启动当前目录（自动分配 4174+ 空闲端口，同仓库已运行时自动复用）
+npx -y github:QiShaoXuan/vibe-map
 
-# 如使用 Claude Code / Codex，也可额外软链过去：
-ln -s ~/.agents/skills/vibemap ~/.claude/skills/vibemap
-ln -s ~/.agents/skills/vibemap ~/.codex/skills/vibemap
-```
-
-安装完成后，在任意项目里直接对 Agent 说一句话即可启动：
-- 「启动 VibeMap 看看当前项目的代码地图」
-- 「同时给 repo-a 和 repo-b 两个项目开 VibeMap」
-- 「关闭所有运行中的 VibeMap」
-
-也可以直接通过命令行管控单/多项目实例：
-
-```bash
-# 启动（自动分配 4174+ 空闲端口，同仓库已运行时自动复用）
-node scripts/vibemap-ctl.mjs start /path/to/your/repo
+# 启动指定目录（支持同时启动多个项目）
+npx -y github:QiShaoXuan/vibe-map /path/to/repo-a
+npx -y github:QiShaoXuan/vibe-map /path/to/repo-b --port 4175
 
 # 查看当前所有运行中的实例
-node scripts/vibemap-ctl.mjs list
+npx -y github:QiShaoXuan/vibe-map list
 
 # 停止指定仓库、端口或全部实例
-node scripts/vibemap-ctl.mjs stop --all
+npx -y github:QiShaoXuan/vibe-map stop /path/to/repo-a
+npx -y github:QiShaoXuan/vibe-map stop --all
+
+# 无头复算仓库与指定模块 AAI 指标
+npx -y github:QiShaoXuan/vibe-map inspect /path/to/repo src/lib
 ```
 
-## 手动运行与开发
+### 方式 C：安装为本地全局 Skill（以后无需每次传链接）
 
 ```bash
-# 1. 启动本地服务（只读分析目标仓库，默认监听 127.0.0.1:4174）
-PORT=4174 npm start -- /path/to/your/repo
+# Antigravity / 通用 Agent
+npx skills add QiShaoXuan/vibe-map
+# 或手动下载单个 SKILL.md 即可（底层由 npx 自动拉起）
+```
 
-# 2. 修改 TypeScript 源码后：类型检查 + 重建浏览器端产物（输出至 dist/public/）
+安装完成后，在任意项目里对 Agent 直接说：「启动 VibeMap 看看当前项目的代码地图」即可。
+
+## 本地开发
+
+```bash
+# 1. 类型检查 + 编译浏览器与服务端产物至 dist/
 npm run typecheck
 npm run build
 
-# 3. 运行全量单元测试
-npm test
+# 2. 启动本地服务（默认监听 127.0.0.1:4174）
+PORT=4174 npm start -- /path/to/your/repo
 
-# 4. 命令行无头复算仓库与指定模块 AAI 指标
-npm run inspect -- /path/to/your/repo src/lib src/features/agent
+# 3. 运行全量单元测试（需 Node >= 22）
+npm test
 ```
 
 ## 模块目录说明
@@ -72,7 +73,7 @@ npm run inspect -- /path/to/your/repo src/lib src/features/agent
 | `src/render/` | 相机运动学、Painter 2D / WebGL 2 渲染、3D 实时动效、Git 生长过渡与 A1 导出 | [render/README.md](./src/render/README.md) |
 | `src/ui/` | 页面布局、270° SVG 评分弧环、详情卡、图鉴说明弹窗、虚拟滚动源码/Diff、时间轴与导演 | [ui/README.md](./src/ui/README.md) |
 | `src/server/` | 本地只读 HTTP/SSE 服务、AI 会话只读尾行监听、双文件 A1 落盘、活动转发与 CLI 复算器 | [server/README.md](./src/server/README.md) |
-| `scripts/` | TypeScript 类型检查/构建脚本与一键启停管控脚本 | [build.ts](./scripts/build.ts) · [vibemap-ctl.mjs](./scripts/vibemap-ctl.mjs) |
+| `scripts/` | TypeScript 类型检查/构建脚本与 `npx` 一键启停管控脚本 | [build.ts](./scripts/build.ts) · [vibemap-ctl.mjs](./scripts/vibemap-ctl.mjs) |
 | `tests/` | 按模块组织的 TypeScript 单元测试套件 | `npm test` |
 | `docs/` | AAI 评分公式说明与工具活动 / Git 时间轴机制 | [SCORING.md](./docs/SCORING.md) · [ACTIVITY.md](./docs/ACTIVITY.md) |
 

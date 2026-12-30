@@ -62,7 +62,14 @@ if (mode === 'check') {
   process.exit(0)
 }
 
-// 浏览器端仅需编译前端与共享纯模块，不输出 server / analysis 到公开静态目录。
+// 同时编译两套零依赖 ESM 产物：
+// 1) dist/public/：浏览器端静态资源与纯前端模块（不暴露 server / analysis）
+// 2) dist/{shared,analysis,scoring,city,render,server}/：Node 服务端与 CLI 产物（使 npx 在 node_modules 内直接运行纯 JS）
+const distRoot = join(root, 'dist')
+rmSync(distRoot, { recursive: true, force: true })
+
+const clientOutDir = join(distRoot, 'public')
+mkdirSync(clientOutDir, { recursive: true })
 const clientConfig = {
   ...configFile.config,
   include: [
@@ -74,29 +81,49 @@ const clientConfig = {
   ],
   exclude: ['dist', 'node_modules', 'tests'],
 }
-const outDir = join(root, 'dist', 'public')
-rmSync(outDir, { recursive: true, force: true })
-mkdirSync(outDir, { recursive: true })
-
-const parsed = ts.parseJsonConfigFileContent(
+const clientParsed = ts.parseJsonConfigFileContent(
   clientConfig,
   ts.sys,
   root,
-  { outDir, rootDir: join(root, 'src'), noEmit: false },
+  { outDir: clientOutDir, rootDir: join(root, 'src'), noEmit: false },
   configPath
 )
-const program = ts.createProgram(parsed.fileNames, parsed.options)
-const emitResult = program.emit()
-const diagnostics = ts.getPreEmitDiagnostics(program).concat(emitResult.diagnostics)
-if (!reportDiagnostics(diagnostics) || emitResult.emitSkipped) process.exit(1)
+const clientProgram = ts.createProgram(clientParsed.fileNames, clientParsed.options)
+const clientEmit = clientProgram.emit()
+const clientDiags = ts.getPreEmitDiagnostics(clientProgram).concat(clientEmit.diagnostics)
+if (!reportDiagnostics(clientDiags) || clientEmit.emitSkipped) process.exit(1)
 
-// 复制前端静态页面与样式表到 dist/public/ui/ 及根目录入口。
+const serverConfig = {
+  ...configFile.config,
+  include: [
+    'src/shared/**/*.ts',
+    'src/analysis/**/*.ts',
+    'src/scoring/**/*.ts',
+    'src/city/**/*.ts',
+    'src/render/camera.ts',
+    'src/server/**/*.ts',
+  ],
+  exclude: ['dist', 'node_modules', 'tests'],
+}
+const serverParsed = ts.parseJsonConfigFileContent(
+  serverConfig,
+  ts.sys,
+  root,
+  { outDir: distRoot, rootDir: join(root, 'src'), noEmit: false },
+  configPath
+)
+const serverProgram = ts.createProgram(serverParsed.fileNames, serverParsed.options)
+const serverEmit = serverProgram.emit()
+const serverDiags = ts.getPreEmitDiagnostics(serverProgram).concat(serverEmit.diagnostics)
+if (!reportDiagnostics(serverDiags) || serverEmit.emitSkipped) process.exit(1)
+
+// 复制前端静态页面与样式表到 dist/public/ui/。
 const uiSrc = join(root, 'src', 'ui')
-const uiDest = join(outDir, 'ui')
+const uiDest = join(clientOutDir, 'ui')
 mkdirSync(uiDest, { recursive: true })
 for (const asset of ['index.html', 'style.css', 'inspector.css', 'reader.css', 'guide.css']) {
   const from = join(uiSrc, asset)
   if (existsSync(from)) cpSync(from, join(uiDest, asset))
 }
 
-console.log(`已构建浏览器产物至 dist/public/（${parsed.fileNames.length} 个 TS 模块，TS ${ts.version}）`)
+console.log(`已构建产物至 dist/（浏览器 ${clientParsed.fileNames.length} 个模块 + 服务端 ${serverParsed.fileNames.length} 个模块，TS ${ts.version}）`)

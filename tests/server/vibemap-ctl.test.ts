@@ -16,7 +16,7 @@ function runCtl(args: string[], stateDir: string) {
   return JSON.parse(out)
 }
 
-test('vibemap-ctl 支持一键启动、同仓复用、多项目自动分端口与停止清理', async () => {
+test('vibemap-ctl 支持省略 start 简写、同仓复用、多项目自动分端口、无头复算与停止清理', async () => {
   const stateDir = mkdtempSync(join(tmpdir(), 'vm-ctl-state-'))
   const repoA = mkdtempSync(join(tmpdir(), 'vm-ctl-repo-a-'))
   const repoB = mkdtempSync(join(tmpdir(), 'vm-ctl-repo-b-'))
@@ -24,7 +24,8 @@ test('vibemap-ctl 支持一键启动、同仓复用、多项目自动分端口�
   writeFileSync(join(repoB, 'main.py'), 'def main():\n    return 42\n')
 
   try {
-    const startedA = runCtl(['start', repoA, '--no-session-watch'], stateDir)
+    // 省略 start 子命令直接传目录也应启动。
+    const startedA = runCtl([repoA, '--no-session-watch'], stateDir)
     assert.equal(startedA.status, 'started')
     assert.ok(startedA.port >= 4174)
     assert.match(startedA.url, /^http:\/\/127\.0\.0\.1:\d+\/$/)
@@ -36,13 +37,18 @@ test('vibemap-ctl 支持一键启动、同仓复用、多项目自动分端口�
     assert.equal(reusedA.pid, startedA.pid)
 
     // 启动第二个项目时自动分配不冲突端口。
-    const startedB = runCtl(['start', repoB, '--no-session-watch'], stateDir)
+    const startedB = runCtl([repoB, '--no-session-watch'], stateDir)
     assert.equal(startedB.status, 'started')
     assert.notEqual(startedB.port, startedA.port)
 
     // list 应同时返回两个运行中的实例。
     const listed = runCtl(['list'], stateDir)
     assert.equal(listed.count, 2)
+
+    // inspect 子命令可直接无头输出 JSON 报告。
+    const inspected = runCtl(['inspect', repoA], stateDir)
+    assert.equal(inspected.files, 1)
+    assert.equal(typeof inspected.score?.aai, 'number')
 
     // 按端口停止 A 后仅剩 B，再 --all 清空。
     const stoppedA = runCtl(['stop', String(startedA.port)], stateDir)

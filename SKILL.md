@@ -2,52 +2,40 @@
 name: vibemap
 description: >-
   Launch, manage, and inspect local VibeMap 3D architectural code-city maps for one or
-  more repositories with a single command. Use whenever the user asks to start VibeMap,
-  open a code map / architecture city / 3D dependency visualization, watch AI edits live
-  on the map, monitor multiple repositories simultaneously, inspect AAI architecture
-  scores, or stop running VibeMap instances.
+  more repositories with a single npx command. Use whenever the user asks to start
+  VibeMap, open a code map / architecture city / 3D dependency visualization, watch AI
+  edits live on the map, monitor multiple repositories simultaneously, inspect AAI
+  architecture scores, or stop running VibeMap instances.
 ---
 
 # VibeMap · 一句话启动本地代码城市地图
 
 将任意本地代码仓库启动为可交互的 3D 轴测代码城市（12 种建筑风格、AAI 公理化评分、Git 历史回放、AI 实时读写动效与镜头跟随、独立 A1 SVG+PDF 导出），支持**多项目并行监听**与 **AI 修改后自动同步更新**。
 
-管控脚本：[scripts/vibemap-ctl.mjs](./scripts/vibemap-ctl.mjs)（位于仓库根目录下的 `scripts/`，无需 `npm install`，只要本机有 Node >= 22 即可运行）。
+基于零依赖预构建包，直接通过 `npx -y github:QiShaoXuan/vibe-map` 运行，**无需 `git clone`、无需 `npm install`**（仅需 Node >= 20）。
 
 ---
 
 ## 一句话启动标准流程
 
-当用户说“启动 VibeMap”、“Start a VibeMap for ...”、“看看这个项目的代码地图”、“给 A 和 B 两个项目都开一下 VibeMap”时，按以下 3 步执行：
+当用户说“启动 VibeMap”、“Start a VibeMap for ...”、“看看这个项目的代码地图”、“给 A 和 B 两个项目都开一下 VibeMap”时，按以下 2 步执行：
 
-### 0. 确认本机已安装 VibeMap（若通过 URL 读取本文件，先自动拉取一次）
+### 1. 用 `npx` 拉起（或复用）目标仓库的本地服务
 
-- 若本 `SKILL.md` 已在本地目录中，直接以当前 Skill 目录作为 `SKILL_DIR`。
-- 若你是通过远程链接（如 GitHub `SKILL.md` URL）读取本文件、本机尚未安装，先执行一次浅克隆到 `~/.agents/skills/vibemap`（仓库已含预构建产物，无需 `npm install`，仅需 Node >= 22）：
-
-```bash
-test -d ~/.agents/skills/vibemap || git clone --depth 1 https://github.com/QiShaoXuan/vibe-map.git ~/.agents/skills/vibemap
-```
-
-随后将 `SKILL_DIR` 设为 `~/.agents/skills/vibemap` 继续执行下一步。
-
-### 1. 拉起（或复用）目标仓库的本地服务
-
-默认分析当前工作目录；用户指定目录（custom folder）或同时指定多个项目时，分别调用一次 `start` 即可（脚本会自动按 `4174+` 分配不冲突端口，若目标仓库已在运行则直接复用）：
+默认分析当前工作目录；用户指定目录或同时指定多个项目时，分别执行一次即可（自动按 `4174+` 分配不冲突端口，同一仓库已在运行时自动复用）：
 
 ```bash
 # 启动当前目录
-node "$SKILL_DIR/scripts/vibemap-ctl.mjs" start
+npx -y github:QiShaoXuan/vibe-map
 
-# 启动指定目录（支持可选 --port）
-node "$SKILL_DIR/scripts/vibemap-ctl.mjs" start /path/to/repo-a
-node "$SKILL_DIR/scripts/vibemap-ctl.mjs" start /path/to/repo-b --port 4175
+# 启动指定目录（支持省略 start，也支持可选 --port）
+npx -y github:QiShaoXuan/vibe-map /path/to/repo-a
+npx -y github:QiShaoXuan/vibe-map /path/to/repo-b --port 4175
 ```
 
-脚本会自动完成：
-1. 若 `dist/public/` 缺失，自动执行前端编译（仓库默认已附带预构建产物，通常零构建直接启动）；
-2. 检测目标仓库是否已在运行，若已运行直接返回复用地址（`status: "reused"`）；
-3. 自动选择空闲本地端口并后台常驻启动，等待 HTTP 就绪后输出 JSON（含 `url`、`port`、`pid`、`root`、`log`）。
+命令会自动完成：
+1. 检测目标仓库是否已在运行，若已运行直接复用并返回地址（`status: "reused"`）；
+2. 自动选择空闲本地端口并后台常驻启动，等待 HTTP 就绪后立即退出并输出 JSON（含 `url`、`port`、`pid`、`root`、`log`）。
 
 ### 2. 打开并呈现给用户
 
@@ -63,12 +51,12 @@ VibeMap 采用 **1 实例 = 1 仓库** 隔离设计，每个实例拥有独立�
 
 ```bash
 # 查看当前所有运行中的 VibeMap 实例
-node "$SKILL_DIR/scripts/vibemap-ctl.mjs" list
+npx -y github:QiShaoXuan/vibe-map list
 
 # 停止指定仓库、指定端口或全部实例
-node "$SKILL_DIR/scripts/vibemap-ctl.mjs" stop /path/to/repo-a
-node "$SKILL_DIR/scripts/vibemap-ctl.mjs" stop 4175
-node "$SKILL_DIR/scripts/vibemap-ctl.mjs" stop --all
+npx -y github:QiShaoXuan/vibe-map stop /path/to/repo-a
+npx -y github:QiShaoXuan/vibe-map stop 4175
+npx -y github:QiShaoXuan/vibe-map stop --all
 ```
 
 ---
@@ -94,7 +82,7 @@ node "$SKILL_DIR/scripts/vibemap-ctl.mjs" stop --all
 当用户只想要某仓库或模块的 AAI / IND / INF 架构指标时，可直接运行无头复算命令：
 
 ```bash
-node "$SKILL_DIR/src/server/inspect.ts" /path/to/repo [moduleA moduleB ...]
+npx -y github:QiShaoXuan/vibe-map inspect /path/to/repo [moduleA moduleB ...]
 ```
 
 ---
