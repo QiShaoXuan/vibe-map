@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VibeMap · 本地代码地图</title>
+<link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./inspector.css">
+<link rel="stylesheet" href="./guide.css" data-vm-guide>
+<link rel="icon" href="data:,">
+</head>
+<body>
+<canvas aria-label="代码城市 · 左键拖动环绕旋转，按住空格拖动平移，单击建筑聚焦"></canvas>
+<header class="panel menu" id="tools" hidden>
+  <div id="brand"><svg viewBox="0 0 32 32" width="31" height="31"><path fill="#246960" d="M2 10 15 17.5V31L2 23Z"/><path fill="#41ad96" d="M17 31V11L30 4v19Z"/><path fill="#76cdb5" d="M2 8 15 1l6 3.5-13 7Z"/></svg><div><strong>VibeMap</strong><small id="repo">正在加载</small></div></div>
+  <div class="panel" id="searchbox"><span data-icon="search"></span><input id="search" type="search" autocomplete="off" placeholder="搜索模块或文件" aria-label="搜索模块或文件"><kbd>⌘ K</kbd><div class="panel" id="results" hidden></div></div>
+  <div class="extras"><button id="home" title="重置视角">重置视角</button><button id="rotate">旋转 45° (⇧R)</button><button id="layers" data-menu="settings">图层和剖切</button><button id="demoVfx" title="在当前仓库核心模块演示多 Agent 实时动效">演示实时动效</button><button id="help" data-menu="guide">使用帮助</button><button data-menu="save">更多导出格式</button></div>
+</header>
+<nav class="panel" aria-label="视图工具">
+  <button id="minus" title="缩小" data-icon="minus"></button><button id="zoom" title="适配全城 (R / 0) · 右键打开工具 (⌘K)" aria-label="适配全城" data-menu="tools">100%</button><button id="plus" title="放大" data-icon="plus"></button>
+  <i></i><button id="track" title="跟随 AI (F)" role="switch" aria-checked="false" data-icon="fit"></button><button id="tour" title="架构巡航 (T)" role="switch" aria-checked="false" data-icon="compass"></button>
+  <i></i><button id="export" title="导出 A1 图纸 SVG + PDF (E) · 右键更多格式" data-icon="export"></button>
+  <i></i><button id="about" title="图鉴与评分说明 (?)" aria-label="图鉴与评分说明" data-icon="info"></button>
+</nav>
+<section class="panel menu" id="settings" hidden>
+  <strong>地图图层</strong>
+  <label>连线<select id="links"><option value="selected">概览与选中模块</option><option value="all">全部依赖</option><option value="time">Git 共同修改</option><option value="none">隐藏连线</option></select></label>
+  <label>计入类型导入<input type="checkbox" checked id="types"></label>
+  <label title="额外计入 package.json 指向非 index 文件的包根入口">计入非索引包入口<input type="checkbox" id="manifestEntries"></label>
+  <label>模块名称<input type="checkbox" checked id="names"></label>
+  <label>局部放大镜 (L)<input type="checkbox" id="loupe"></label>
+  <label>主题<select id="theme"><option value="light">浅色 · Archival Rag</option><option value="dark">深色 · Deep Cyanotype</option><option value="auto">跟随系统</option></select></label>
+  <label>渲染 <small id="backend"></small><select id="renderer"><option value="auto">Painter 2D</option><option value="webgl">WebGL 2</option></select></label>
+  <label>跟随 Agent 活动<input type="checkbox" id="follow"></label>
+  <label>剖切 <span id="height"></span><input type="range" min="1" max="100" value="100" id="cut"></label>
+  <small>默认突出主要连线。全部依赖中红色为循环、青色为普通依赖，虚线为类型导入。紫色为共同修改。</small>
+</section>
+<section class="panel menu" id="save" hidden>
+  <button id="svg">下载矢量图 <b>SVG</b></button>
+  <button id="png">下载当前视图 <b>PNG</b></button>
+  <button id="zip">下载 A1 图纸包 <b>ZIP</b></button>
+  <button id="pdf">打印或存为 PDF <b>A1</b></button>
+</section>
+<section class="panel menu" id="guide" hidden>
+  <strong>浏览代码城市</strong>
+  <p>同目录按源码语言拆楼，文档和配置随主语言归组，每层对应一个文件。建筑风格取决于主要语言，高度由地块尺寸和模块权重决定。</p>
+  <p>左键左右拖动可 360° 环绕，上下拖动调整俯角。按住空格、Shift 或右键拖动平移，也可用 WASD。滚轮缩放，R 或 0 回到全城。单击楼体聚焦，选中后按住 ⌥ 点击楼层可读源码。</p>
+  <p>Shift + 1–4 保存当前视角，按数字键飞回。按住 Z 临时放大，保持按住并按 Enter 飞向指针。L 切换常驻放大镜。</p>
+  <p>按 T 巡航，按 F 跟随 AI。手动操作会暂停跟随，按 F 恢复。按 E 下载 A1 图纸包，含 SVG 和 PDF。</p>
+  <p>点击卡片底部的 ⋯ 查看诊断、依赖和共变。点击卡片上的等级或按 Esc 取消选中。</p>
+  <p>按 ← → 或拖动时间轴查看 Git 历史，最右是末次提交，再按 → 或点击「实时」返回工作区。绿色楼层为新增，琥珀色为修改。分数为本地估算，详见 SCORING.md。</p>
+  <small id="stats"></small>
+</section>
+<aside id="score" hidden></aside><aside id="inspector" hidden></aside>
+<footer class="panel" id="gitbar" hidden>
+  <button id="play" title="播放 Git 历史" data-icon="play"></button>
+  <button id="prev" title="上一版" data-icon="left" hidden></button>
+  <input id="timeline" type="range" min="0" max="1" value="1" aria-label="Git 提交历史">
+  <button id="next" title="下一版" data-icon="right" hidden></button>
+  <i></i><button id="live" title="回到工作区"><span></span>实时</button>
+  <output id="commit" class="panel" hidden></output>
+</footer>
+<div class="panel" id="tip" hidden></div><div class="panel" id="notice" role="status">正在解析本地代码…</div>
+<div id="print"></div>
+<script type="module" src="./main.js"></script>
+</body></html>

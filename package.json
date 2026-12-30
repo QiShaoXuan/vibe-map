@@ -1,0 +1,15 @@
+{
+  "name": "vibe-map",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "typecheck": "node scripts/build.ts --check",
+    "start": "node src/server/server.ts",
+    "inspect": "node src/server/inspect.ts",
+    "test": "node --test tests/**/*.test.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
