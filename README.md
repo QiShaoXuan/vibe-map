@@ -6,7 +6,13 @@
 
 ## Agent 一句话启动（推荐）
 
-仓库根目录自带标准 Agent Skill（[SKILL.md](./SKILL.md)）与零依赖管控脚本（[scripts/vibemap-ctl.mjs](./scripts/vibemap-ctl.mjs)），安装到任意 Agent 的全局 Skill 目录即可开箱即用，无需 `npm install`：
+无需提前安装，直接把下面这句话发给任意支持联网的 Agent（Claude Code / Codex / Antigravity / Cursor 等），即可自动拉取并启动：
+
+```text
+Start a VibeMap for <folder-path> using https://raw.githubusercontent.com/QiShaoXuan/vibe-map/main/SKILL.md
+```
+
+也可以手动一次性安装到全局 Skill 目录（无需 `npm install`，仅需 Node >= 22）：
 
 ```bash
 # Antigravity / 通用 Agent（~/.agents/skills）

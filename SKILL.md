@@ -18,19 +18,30 @@ description: >-
 
 ## 一句话启动标准流程
 
-当用户说“启动 VibeMap”、“看看这个项目的代码地图”、“给 A 和 B 两个项目都开一下 VibeMap”时，按以下 2 步执行：
+当用户说“启动 VibeMap”、“Start a VibeMap for ...”、“看看这个项目的代码地图”、“给 A 和 B 两个项目都开一下 VibeMap”时，按以下 3 步执行：
+
+### 0. 确认本机已安装 VibeMap（若通过 URL 读取本文件，先自动拉取一次）
+
+- 若本 `SKILL.md` 已在本地目录中，直接以当前 Skill 目录作为 `SKILL_DIR`。
+- 若你是通过远程链接（如 GitHub `SKILL.md` URL）读取本文件、本机尚未安装，先执行一次浅克隆到 `~/.agents/skills/vibemap`（仓库已含预构建产物，无需 `npm install`，仅需 Node >= 22）：
+
+```bash
+test -d ~/.agents/skills/vibemap || git clone --depth 1 https://github.com/QiShaoXuan/vibe-map.git ~/.agents/skills/vibemap
+```
+
+随后将 `SKILL_DIR` 设为 `~/.agents/skills/vibemap` 继续执行下一步。
 
 ### 1. 拉起（或复用）目标仓库的本地服务
 
-默认分析当前工作目录；用户指定路径或同时指定多个项目时，分别调用一次 `start` 即可（脚本会自动按 `4174+` 分配不冲突端口，若目标仓库已在运行则直接复用）：
+默认分析当前工作目录；用户指定目录（custom folder）或同时指定多个项目时，分别调用一次 `start` 即可（脚本会自动按 `4174+` 分配不冲突端口，若目标仓库已在运行则直接复用）：
 
 ```bash
 # 启动当前目录
-node <本 Skill 目录>/scripts/vibemap-ctl.mjs start
+node "$SKILL_DIR/scripts/vibemap-ctl.mjs" start
 
-# 启动指定项目（支持可选 --port）
-node <本 Skill 目录>/scripts/vibemap-ctl.mjs start /path/to/repo-a
-node <本 Skill 目录>/scripts/vibemap-ctl.mjs start /path/to/repo-b --port 4175
+# 启动指定目录（支持可选 --port）
+node "$SKILL_DIR/scripts/vibemap-ctl.mjs" start /path/to/repo-a
+node "$SKILL_DIR/scripts/vibemap-ctl.mjs" start /path/to/repo-b --port 4175
 ```
 
 脚本会自动完成：
@@ -52,12 +63,12 @@ VibeMap 采用 **1 实例 = 1 仓库** 隔离设计，每个实例拥有独立�
 
 ```bash
 # 查看当前所有运行中的 VibeMap 实例
-node <本 Skill 目录>/scripts/vibemap-ctl.mjs list
+node "$SKILL_DIR/scripts/vibemap-ctl.mjs" list
 
 # 停止指定仓库、指定端口或全部实例
-node <本 Skill 目录>/scripts/vibemap-ctl.mjs stop /path/to/repo-a
-node <本 Skill 目录>/scripts/vibemap-ctl.mjs stop 4175
-node <本 Skill 目录>/scripts/vibemap-ctl.mjs stop --all
+node "$SKILL_DIR/scripts/vibemap-ctl.mjs" stop /path/to/repo-a
+node "$SKILL_DIR/scripts/vibemap-ctl.mjs" stop 4175
+node "$SKILL_DIR/scripts/vibemap-ctl.mjs" stop --all
 ```
 
 ---
@@ -83,7 +94,7 @@ node <本 Skill 目录>/scripts/vibemap-ctl.mjs stop --all
 当用户只想要某仓库或模块的 AAI / IND / INF 架构指标时，可直接运行无头复算命令：
 
 ```bash
-node <本 Skill 目录>/src/server/inspect.ts /path/to/repo [moduleA moduleB ...]
+node "$SKILL_DIR/src/server/inspect.ts" /path/to/repo [moduleA moduleB ...]
 ```
 
 ---
