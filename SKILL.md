@@ -8,52 +8,52 @@ description: >-
   architecture scores, or stop running VibeMap instances.
 ---
 
-# VibeMap · 一句话启动本地代码城市地图
+# VibeMap · One-Sentence Local 3D Code-City Map
 
-将任意本地代码仓库启动为可交互的 3D 轴测代码城市（12 种建筑风格、AAI 公理化评分、Git 历史回放、AI 实时读写动效与镜头跟随、独立 A1 SVG+PDF 导出），支持**多项目并行监听**与 **AI 修改后自动同步更新**。
+Render any local repository into an interactive 3D axonometric code city featuring 12 architectural building styles, AAI axiomatic architecture scoring, Git history replay, **live AI read/write VFX and camera following**, and standalone A1 SVG + PDF plate export. Supports **multi-repository parallel watching** and **automatic live updates when AI edits code**.
 
-基于零依赖预构建包，直接通过 `npx -y @7sx/vibe-map` 运行，**无需 `git clone`、无需 `npm install`**（仅需 Node >= 20；如访问 npm 受限可回退使用 `npx -y github:QiShaoXuan/vibe-map`）。
+Powered by a zero-dependency prebuilt npm package via `npx -y @7sx/vibe-map` — **no `git clone` and no `npm install` required** (Node >= 20; if npm registry access is restricted, fall back to `npx -y github:QiShaoXuan/vibe-map`).
 
 ---
 
-## 一句话启动标准流程
+## Standard One-Sentence Launch Workflow
 
-当用户说“启动 VibeMap”、“Start a VibeMap for ...”、“看看这个项目的代码地图”、“给 A 和 B 两个项目都开一下 VibeMap”时，按以下 2 步执行：
+Whenever the user asks to start VibeMap, visualize a repository's architecture, or launch VibeMap for one or more folders, follow these 2 steps:
 
-### 1. 用 `npx` 拉起（或复用）目标仓库的本地服务
+### 1. Start (or Reuse) the Local VibeMap Server via `npx`
 
-默认分析当前工作目录；用户指定目录或同时指定多个项目时，分别执行一次即可（自动按 `4174+` 分配不冲突端口，同一仓库已在运行时自动复用）：
+Defaults to the current working directory. If the user specifies a custom folder or multiple repositories, invoke the command once per repository (automatically assigns free ports starting at `4174` and reuses an existing instance if that repository is already running):
 
 ```bash
-# 启动当前目录
+# Launch for the current working directory
 npx -y @7sx/vibe-map
 
-# 启动指定目录（支持省略 start，也支持可选 --port）
+# Launch for specific folders (`start` is optional; `--port` is optional)
 npx -y @7sx/vibe-map /path/to/repo-a
 npx -y @7sx/vibe-map /path/to/repo-b --port 4175
 ```
 
-命令会自动完成：
-1. 检测目标仓库是否已在运行，若已运行直接复用并返回地址（`status: "reused"`）；
-2. 自动选择空闲本地端口并后台常驻启动，等待 HTTP 就绪后立即退出并输出 JSON（含 `url`、`port`、`pid`、`root`、`log`）。
+The CLI automatically:
+1. Reuses an already-running instance for the same repository (`status: "reused"`).
+2. Picks an available loopback port, spawns a detached background server, waits until HTTP is ready, and prints JSON (`url`, `port`, `pid`, `root`, `log`).
 
-### 2. 打开并呈现给用户
+### 2. Open and Present the Map to the User
 
-- **运行在 CrommaCode 内**（`$CROMMACODE_SESSION_ID` 或 `$CROMMACODE_BRIDGE_PATH` 存在）：优先使用内置浏览器打开该 `url`（若已有同 URL 标签页直接刷新，否则 `crommacode web tab new <url>`）。
-- **其他终端 / 环境**：直接把 `http://127.0.0.1:<port>/` 回复给用户（仅在用户要求时再用系统 `open` 打开）。
-- 简要回报：项目路径、访问 URL、以及「已开启实时文件监听 + AI 会话跟随（右上角可开「跟随 AI」或按 `F`）」。
+- **Inside CrommaCode** (`$CROMMACODE_SESSION_ID` or `$CROMMACODE_BRIDGE_PATH` is set): open the URL in the native in-app browser (reuse a matching tab via `crommacode web nav`, or open a new tab via `crommacode web tab new <url>`).
+- **Other terminals / environments**: reply directly with the `http://127.0.0.1:<port>/` URL (only run system `open` if the user asks).
+- Briefly confirm the repository path, URL, and that live file watching + AI follow mode (`F` or the Follow AI toggle in the top-right toolbar) are active.
 
 ---
 
-## 多项目并行与实例管理
+## Multi-Project Management
 
-VibeMap 采用 **1 实例 = 1 仓库** 隔离设计，每个实例拥有独立分析 Worker、磁盘增量缓存与会话路径过滤，互不串扰：
+VibeMap isolates each repository in its own instance (dedicated analysis Worker, incremental disk cache, and scoped session-log filtering):
 
 ```bash
-# 查看当前所有运行中的 VibeMap 实例
+# List all running VibeMap instances
 npx -y @7sx/vibe-map list
 
-# 停止指定仓库、指定端口或全部实例
+# Stop by repository path, port, or stop all instances
 npx -y @7sx/vibe-map stop /path/to/repo-a
 npx -y @7sx/vibe-map stop 4175
 npx -y @7sx/vibe-map stop --all
@@ -61,25 +61,25 @@ npx -y @7sx/vibe-map stop --all
 
 ---
 
-## AI 修改如何自动同步到页面
+## Live Sync When AI Modifies Code
 
-启动后**开箱即用，无需额外配置**，两条实时链路通过 SSE（`/api/events`）协同工作：
+Works out of the box with zero extra setup via two real-time SSE (`/api/events`) pipelines:
 
-1. **文件变动自动重算（适用所有 AI 工具与手动编辑）**
-   - 服务端递归监听仓库源码与 `.git/HEAD`、`refs/heads/` 变更，经 420ms 防抖后推送 `change` 事件。
-   - 页面处于「实时」模式时，先在对应建筑触发「变更」3D 动效，再增量重算快照并平滑更新建筑高度、依赖连线、AAI 评分与诊断标签。
-   - 页面处于「历史回放」模式时，不打断当前视角，而是在底部「实时」按钮亮起更新提示，切回实时即刻同步。
-2. **AI 工具调用实时动效与自动跟随**
-   - 服务端内置只读尾行监听器，自动追踪本机 **Codex**（`~/.codex/sessions`）、**Claude Code**（`~/.claude/projects`）与 **Antigravity**（`~/.gemini/antigravity-cli/brain/*/transcript.jsonl`）中属于当前仓库的 `read / search / write / edit / command / agent` 调用，并在对应建筑上实时播放 3D 动效。
-   - 点击右上角 **「跟随 AI」（快捷键 `F`）** 后，若正在播放历史进度条会立刻停止并切回实时，随后镜头自动追踪 AI 当前操作的模块。
-   - 如需关闭自动会话日志监听，启动时传入 `--no-session-watch`（或设置 `VIBEMAP_NO_SESSION_WATCH=1`）。
-   - 自研脚本或外部 Agent 也可通过 `POST http://127.0.0.1:<port>/api/activity`（请求头 `X-VibeMap-Event: 1`、`Content-Type: application/json`）主动上报工具事件。
+1. **Automatic Re-Analysis on File Changes (Works with Any AI Tool or Manual Edits)**
+   - The server recursively watches repository source files plus `.git/HEAD` and `refs/heads/`, debouncing by 420ms before broadcasting a `change` event.
+   - In **Live** mode, the map plays a 3D change highlight on the affected building, incrementally recomputes the snapshot via file-stamp and disk cache, and smoothly updates building heights, dependency links, AAI scores, and diagnostics.
+   - While reviewing **Git history**, playback is never interrupted — the Live button highlights to indicate new workspace changes and syncs immediately upon returning to Live.
+2. **Real-Time AI Tool VFX & Camera Following**
+   - A built-in read-only tail watcher automatically tracks active local **Codex** (`~/.codex/sessions`), **Claude Code** (`~/.claude/projects`), and **Antigravity** (`~/.gemini/antigravity-cli/brain/*/transcript.jsonl`) tool calls (`read`, `search`, `write`, `edit`, `command`, `agent`) scoped strictly to the target repository.
+   - Enabling **Follow AI** (`F`) immediately stops Git playback (if active), switches to Live, and flies the camera to follow whichever module the AI is reading or editing.
+   - Pass `--no-session-watch` (or set `VIBEMAP_NO_SESSION_WATCH=1`) to disable automatic session-log tailing while keeping file-change syncing.
+   - Custom agents or scripts can also push tool events directly to `POST http://127.0.0.1:<port>/api/activity` with headers `X-VibeMap-Event: 1` and `Content-Type: application/json`.
 
 ---
 
-## 命令行无头复算（不启页面直接查评分）
+## Headless Architecture Inspection (No Browser Needed)
 
-当用户只想要某仓库或模块的 AAI / IND / INF 架构指标时，可直接运行无头复算命令：
+When the user only wants AAI / IND / INF scores or module diagnostics without opening the UI:
 
 ```bash
 npx -y @7sx/vibe-map inspect /path/to/repo [moduleA moduleB ...]
@@ -87,9 +87,9 @@ npx -y @7sx/vibe-map inspect /path/to/repo [moduleA moduleB ...]
 
 ---
 
-## 常用环境变量
+## Environment Variables
 
-- `VIBEMAP_EXPORT_DIR`：点击右上角导出（或按 `E`）时，独立 `A1.svg` + `A1.pdf` 双文件的落盘目录（默认 `~/Downloads/vibemap-exports`）。
-- `VIBEMAP_CACHE_DIR`：磁盘持久化增量分析缓存目录（默认系统临时目录下 `vibemap-cache`，设为 `off` 关闭）。
-- `VIBEMAP_TREE_SITTER_DIR`：可选 `web-tree-sitter` `.wasm` 目录，存在时启用真实 AST 解析。
-- `VIBEMAP_NO_SESSION_WATCH=1`：禁用自动尾读本地 AI 会话日志（仍保留 `fs.watch` 文件改动自动刷新）。
+- `VIBEMAP_EXPORT_DIR`: Directory where standalone `A1.svg` + `A1.pdf` plates are saved on Export / `E` (default `~/Downloads/vibemap-exports`).
+- `VIBEMAP_CACHE_DIR`: Persistent incremental analysis cache directory (default `os.tmpdir()/vibemap-cache`; set to `off` to disable).
+- `VIBEMAP_TREE_SITTER_DIR`: Optional directory with `web-tree-sitter` `.wasm` grammars for native Tree-sitter AST parsing.
+- `VIBEMAP_NO_SESSION_WATCH=1`: Disable automatic local AI session-log tailing (keeps `fs.watch` live reload active).
