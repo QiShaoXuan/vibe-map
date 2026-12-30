@@ -12,7 +12,7 @@ description: >-
 
 将任意本地代码仓库启动为可交互的 3D 轴测代码城市（12 种建筑风格、AAI 公理化评分、Git 历史回放、AI 实时读写动效与镜头跟随、独立 A1 SVG+PDF 导出），支持**多项目并行监听**与 **AI 修改后自动同步更新**。
 
-基于零依赖预构建包，直接通过 `npx -y @7sx/vibe-map` 运行，**无需 `git clone`、无需 `npm install`**（仅需 Node >= 20；未发版或离线镜像回退可用 `npx -y github:QiShaoXuan/vibe-map`）。
+基于零依赖预构建包，直接通过 `npx -y @7sx/vibe-map` 运行，**无需 `git clone`、无需 `npm install`**（仅需 Node >= 20；如访问 npm 受限可回退使用 `npx -y github:QiShaoXuan/vibe-map`）。
 
 ---
 
