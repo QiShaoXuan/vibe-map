@@ -64,35 +64,57 @@ function assertPortalGeometryOutside(v: any) {
   return true
 }
 
+function checkVehicleCollisionsAt(world: ReturnType<typeof createAmbientWorld>, v: any, a: number) {
+  for (const p of world.pedestrians) {
+    if (!isHiddenInsidePortal(p, -0.04) && p.alpha > 0.05 && v.alpha > 0.05) assert.equal(pointHitsVehicle(p.x, p.y, v, 0.02), false)
+  }
+  for (let b = a + 1; b < world.vehicles.length; b++) {
+    const o = world.vehicles[b]
+    if (v.alpha <= 0.15 || o.alpha <= 0.15 || isHiddenInsidePortal(o, -o.length * 0.45)) continue
+    assert.ok(Math.hypot(v.x - o.x, v.y - o.y) >= Math.min(v.width, o.width) * 0.65)
+  }
+}
+
+function recordFlowSample(v: any, acc: { total: number; moving: number; stopped: number; road: number; roadMoving: number; roadStopped: number }) {
+  if (v.alpha <= 0.25 || v.fadingOut) return
+  acc.total++
+  const ratio = v.speed / v.maxSpeed
+  if (ratio >= 0.45) acc.moving++; else if (ratio < 0.1) acc.stopped++
+  if (v.phase !== 'travel') return
+  acc.road++
+  if (ratio >= 0.45) acc.roadMoving++; else if (ratio < 0.1) acc.roadStopped++
+}
+
 function runTrafficFlowBenchmark(world: ReturnType<typeof createAmbientWorld>, frames: number) {
-  let total = 0, moving = 0, stopped = 0, road = 0, roadMoving = 0, roadStopped = 0
+  const acc = { total: 0, moving: 0, stopped: 0, road: 0, roadMoving: 0, roadStopped: 0 }
   for (let i = 0; i < frames; i++) {
     world.step(0.05)
     for (let a = 0; a < world.vehicles.length; a++) {
       const v = world.vehicles[a]
-      const vHidden = isHiddenInsidePortal(v, -v.length * 0.45)
-      if (v.alpha > 0.25 && !v.fadingOut && !vHidden) {
-        total++
-        const ratio = v.speed / v.maxSpeed
-        if (ratio >= 0.45) moving++; else if (ratio < 0.1) stopped++
-        if (v.phase === 'travel') { road++; if (ratio >= 0.45) roadMoving++; else if (ratio < 0.1) roadStopped++ }
-      }
-      if (vHidden) continue
-      for (const p of world.pedestrians) {
-        if (!isHiddenInsidePortal(p, -0.04) && p.alpha > 0.05 && v.alpha > 0.05) assert.equal(pointHitsVehicle(p.x, p.y, v, 0.02), false)
-      }
-      for (let b = a + 1; b < world.vehicles.length; b++) {
-        const o = world.vehicles[b]
-        if (v.alpha <= 0.15 || o.alpha <= 0.15 || isHiddenInsidePortal(o, -o.length * 0.45)) continue
-        assert.ok(Math.hypot(v.x - o.x, v.y - o.y) >= Math.min(v.width, o.width) * 0.65)
-      }
+      if (isHiddenInsidePortal(v, -v.length * 0.45)) continue
+      recordFlowSample(v, acc)
+      checkVehicleCollisionsAt(world, v, a)
     }
   }
   return {
-    roadMovingPct: (roadMoving / Math.max(1, road)) * 100,
-    roadStoppedPct: (roadStopped / Math.max(1, road)) * 100,
-    movingPct: (moving / Math.max(1, total)) * 100,
-    stoppedPct: (stopped / Math.max(1, total)) * 100,
+    roadMovingPct: (acc.roadMoving / Math.max(1, acc.road)) * 100,
+    roadStoppedPct: (acc.roadStopped / Math.max(1, acc.road)) * 100,
+    movingPct: (acc.moving / Math.max(1, acc.total)) * 100,
+    stoppedPct: (acc.stopped / Math.max(1, acc.total)) * 100,
+  }
+}
+
+function bfsRoadComponent(net: ReturnType<typeof buildWalkNetwork>, start: number, seen: Set<number>) {
+  seen.add(start)
+  const q = [start]
+  while (q.length) {
+    const u = q.shift()!
+    for (const eid of net.nodes[u].edges) {
+      const e = net.edges[eid]
+      if (!e.isRoad) continue
+      const v = e.a === u ? e.b : e.a
+      if (!seen.has(v)) { seen.add(v); q.push(v) }
+    }
   }
 }
 
@@ -101,22 +123,13 @@ function countRoadComponents(net: ReturnType<typeof buildWalkNetwork>) {
   let compCount = 0
   for (let i = 0; i < net.nodes.length; i++) {
     if (seen.has(i)) continue
-    compCount++; seen.add(i)
-    const q = [i]
-    while (q.length) {
-      const u = q.shift()!
-      for (const eid of net.nodes[u].edges) {
-        const e = net.edges[eid]
-        if (!e.isRoad) continue
-        const v = e.a === u ? e.b : e.a
-        if (!seen.has(v)) { seen.add(v); q.push(v) }
-      }
-    }
+    compCount++
+    bfsRoadComponent(net, i, seen)
   }
   return compCount
 }
 
-test('5 种汽车（含 SUV、无巴士）与 3 种骑行者仅沿真实道路行驶，主动礼让行人且零碰撞', () => {
+function testVehiclesAndRiders() {
   const { plan, towers } = sampleCity()
   const net = buildWalkNetwork(plan, towers)
   assert.deepEqual([...CAR_KINDS], ['sedan', 'hatchback', 'coupe', 'suv', 'truck'])
@@ -145,9 +158,39 @@ test('5 种汽车（含 SUV、无巴士）与 3 种骑行者仅沿真实道路�
   tinyWorld.syncCity(tinyPlan, tinyData.buildings.map(b => ({ ...b, ...tinyPlan.lots.get(b.id)! })))
   assert.equal(tinyWorld.vehicles.length, 0)
   assert.equal(tinyWorld.spawnVehicle('delivery'), null)
-})
+}
 
-test('送货的人（搬货）沿依赖真实道路进出建筑物，闲散人等脱离依赖链路在全城自由漫步', () => {
+function stepTrackedActors(world: ReturnType<typeof createAmbientWorld>, curR: any, curP: any, curW: any, wStartX: number, wStartY: number, st: any) {
+  if (curR) {
+    if (curR.phase === 'exiting' && curR.portal && assertPortalGeometryOutside(curR)) st.riderClip = true
+    if (curR.phase === 'travel') { st.riderTravel = true; assert.ok(world.network.edges[curR.edgeId]?.isRoad) }
+    if (curR.phase === 'entering' && curR.portal?.buildingId === curR.route?.to) st.riderEnter = true
+  }
+  if (curP) {
+    if (curP.phase === 'travel') st.porterTravel = true
+    if (curP.phase === 'entering' && curP.portal?.buildingId === curP.route?.to) st.porterEnter = true
+  }
+  if (curW) {
+    if (Math.hypot(curW.x - wStartX, curW.y - wStartY) > 1.0) st.wMoved = true
+    if (curW.phase !== 'travel' || curW.portal !== null) st.wEnteredBuilding = true
+  }
+}
+
+function trackPorterWandererJourney(world: ReturnType<typeof createAmbientWorld>, rider: any, porter: any, wanderer: any) {
+  const wStartX = wanderer.x, wStartY = wanderer.y
+  const st = { wMoved: false, wEnteredBuilding: false, riderClip: false, riderTravel: false, riderEnter: false, porterTravel: false, porterEnter: false }
+  for (let i = 0; i < 800; i++) {
+    world.step(0.05)
+    const curR = world.vehicles.find(v => v.id === rider.id)
+    const curP = world.pedestrians.find(p => p.id === porter.id)
+    const curW = world.pedestrians.find(p => p.id === wanderer.id)
+    stepTrackedActors(world, curR, curP, curW, wStartX, wStartY, st)
+    if (!curR && !curP && !curW) break
+  }
+  return st
+}
+
+function testPorterAndWanderer() {
   assert.ok(PED_SPAWN_MAX <= 0.55 && VEH_SPAWN_MAX <= 0.85)
   const { plan, towers } = sampleCity()
   const links = [
@@ -157,7 +200,6 @@ test('送货的人（搬货）沿依赖真实道路进出建筑物，闲散人�
   const world = createAmbientWorld({ seed: 303, maxPedestrians: 52, maxVehicles: 34 })
   world.syncCity(plan, towers, links)
   assert.ok(world.network.routes.length >= 1)
-  // 存在依赖链路的城市中应同时包含「送货的人」与「闲散人等」。
   assert.ok(world.pedestrians.some(p => p.role === 'porter'), '应生成沿依赖链路搬货的送货员')
   assert.ok(world.pedestrians.some(p => p.role === 'wanderer'), '应生成自由漫步的闲散人等')
   for (const w of world.pedestrians.filter(p => p.role === 'wanderer')) {
@@ -175,37 +217,15 @@ test('送货的人（搬货）沿依赖真实道路进出建筑物，闲散人�
   assert.equal(rider.phase, 'exiting'); assert.equal(rider.portal?.buildingId, rider.route?.from)
   assert.equal(vehicleGeometry(rider).fills.length, 0)
 
-  const wStartX = wanderer.x, wStartY = wanderer.y
-  let wMoved = false, wEnteredBuilding = false
-  let riderClip = false, riderTravel = false, riderEnter = false, porterTravel = false, porterEnter = false
-  for (let i = 0; i < 800; i++) {
-    world.step(0.05)
-    const curR = world.vehicles.find(v => v.id === rider.id)
-    if (curR) {
-      if (curR.phase === 'exiting' && curR.portal && assertPortalGeometryOutside(curR)) riderClip = true
-      if (curR.phase === 'travel') { riderTravel = true; assert.ok(world.network.edges[curR.edgeId]?.isRoad) }
-      if (curR.phase === 'entering' && curR.portal?.buildingId === curR.route?.to) riderEnter = true
-    }
-    const curP = world.pedestrians.find(p => p.id === porter.id)
-    if (curP) {
-      if (curP.phase === 'travel') porterTravel = true
-      if (curP.phase === 'entering' && curP.portal?.buildingId === curP.route?.to) porterEnter = true
-    }
-    const curW = world.pedestrians.find(p => p.id === wanderer.id)
-    if (curW) {
-      if (Math.hypot(curW.x - wStartX, curW.y - wStartY) > 1.0) wMoved = true
-      if (curW.phase !== 'travel' || curW.portal !== null) wEnteredBuilding = true
-    }
-    if (!curR && !curP && !curW) break
-  }
-  assert.ok(riderClip && riderTravel && riderEnter && porterTravel && porterEnter)
-  assert.ok(wMoved, '闲散人等应在城中自由漫步移动')
-  assert.equal(wEnteredBuilding, false, '闲散人等不应进入建筑物或绑定依赖链路')
+  const st = trackPorterWandererJourney(world, rider, porter, wanderer)
+  assert.ok(st.riderClip && st.riderTravel && st.riderEnter && st.porterTravel && st.porterEnter)
+  assert.ok(st.wMoved, '闲散人等应在城中自由漫步移动')
+  assert.equal(st.wEnteredBuilding, false, '闲散人等不应进入建筑物或绑定依赖链路')
   assert.equal(world.vehicles.some(v => v.id === rider.id), false)
   assert.equal(world.pedestrians.some(p => p.id === porter.id), false)
-})
+}
 
-test('三层物理分道、对向不顶牛、高流通率压测与 1.8 秒反拥堵自动疏解', () => {
+function testLaneFlow() {
   assert.equal(MAX_VEHICLES_PER_EDGE_DIR, 2); assert.equal(MAX_YIELD_SECONDS, 1.8)
   const { plan, towers } = sampleCity()
   const links = [
@@ -234,9 +254,9 @@ test('三层物理分道、对向不顶牛、高流通率压测与 1.8 秒反拥
   blocker.x = car.x + car.dx * (car.length * 0.5 + 0.35); blocker.y = car.y + car.dy * (car.length * 0.5 + 0.35)
   for (let i = 0; i < 60; i++) jamWorld.step(0.05)
   assert.equal(jamWorld.vehicles.some(v => v.id === car.id), false)
-})
+}
 
-test('正交街区联络道将孤立街区路网打通为单张全连通图，所有跨模块依赖均有完整通行动画', () => {
+function testConnectors() {
   const districts = ['apps/web', 'apps/admin', 'packages/core', 'services/auth']
   const files = districts.flatMap((dist, di) =>
     ['alpha', 'beta', 'gamma', 'delta'].flatMap((mod, mi) => [
@@ -277,4 +297,9 @@ test('正交街区联络道将孤立街区路网打通为单张全连通图，�
     if (cur.phase === 'entering' && cur.portal?.buildingId === cur.route?.to) sawEnteringTarget = true
   }
   assert.ok(sawTravel && sawEnteringTarget)
-})
+}
+
+test('5 种汽车（含 SUV、无巴士）与 3 种骑行者仅沿真实道路行驶，主动礼让行人且零碰撞', testVehiclesAndRiders)
+test('送货的人（搬货）沿依赖真实道路进出建筑物，闲散人等脱离依赖链路在全城自由漫步', testPorterAndWanderer)
+test('三层物理分道、对向不顶牛、高流通率压测与 1.8 秒反拥堵自动疏解', testLaneFlow)
+test('正交街区联络道将孤立街区路网打通为单张全连通图，所有跨模块依赖均有完整通行动画', testConnectors)

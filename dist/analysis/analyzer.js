@@ -87,37 +87,44 @@ function handleBinaryExpr(c, node, parent) {
             c.cognitive++;
     }
 }
-function visitScriptNode(c, node, depth = 0, parent) {
+function visitImportOrCall(c, node) {
     const { k, ast, result } = c;
-    const has = (mod) => !!node.modifiers?.some((m) => m.kind === mod);
-    let nested = depth, outer;
     if (node.kind === k.ImportDeclaration) {
         const ic = node.importClause;
         addImportSpec(c, node.moduleSpecifier, ic?.isTypeOnly || (!ic?.name && onlyTypes(ic?.namedBindings)), node);
+        return true;
     }
-    else if (node.kind === k.ImportEqualsDeclaration) {
+    if (node.kind === k.ImportEqualsDeclaration) {
         addImportSpec(c, node.moduleReference.expression, node.isTypeOnly, node);
+        return true;
     }
-    else if (node.kind === k.ExportDeclaration) {
+    if (node.kind === k.ExportDeclaration) {
         addImportSpec(c, node.moduleSpecifier, node.isTypeOnly || onlyTypes(node.exportClause), node);
+        return true;
     }
-    else if (node.kind === k.ImportType) {
+    if (node.kind === k.ImportType) {
         addImportSpec(c, node.argument.literal, true, node);
+        return true;
     }
-    else if (node.kind === k.CallExpression) {
-        if (node.expression.kind === k.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require')) {
-            addImportSpec(c, node.arguments[0], false, node);
-        }
-        else {
-            const callee = node.expression.getText(ast);
-            remember(result, 'calls', callee);
-            if (stateMethods.has(node.expression.name?.text ?? node.expression.text)) {
-                result.leaks++;
-                remember(result, 'writes', callee);
-            }
+    if (node.kind !== k.CallExpression)
+        return false;
+    if (node.expression.kind === k.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require')) {
+        addImportSpec(c, node.arguments[0], false, node);
+    }
+    else {
+        const callee = node.expression.getText(ast);
+        remember(result, 'calls', callee);
+        if (stateMethods.has(node.expression.name?.text ?? node.expression.text)) {
+            result.leaks++;
+            remember(result, 'writes', callee);
         }
     }
-    else if ([k.ClassDeclaration, k.InterfaceDeclaration, k.TypeAliasDeclaration, k.EnumDeclaration].includes(node.kind)) {
+    return true;
+}
+function visitDeclOrControl(c, node, depth, parent) {
+    const { k, result } = c;
+    const has = (mod) => !!node.modifiers?.some((m) => m.kind === mod);
+    if ([k.ClassDeclaration, k.InterfaceDeclaration, k.TypeAliasDeclaration, k.EnumDeclaration].includes(node.kind)) {
         if (node.kind !== k.EnumDeclaration)
             remember(result, 'definitions', node.name?.text);
         if (node.kind === k.InterfaceDeclaration || node.kind === k.TypeAliasDeclaration || has(k.AbstractKeyword)) {
@@ -127,35 +134,40 @@ function visitScriptNode(c, node, depth = 0, parent) {
         else if (node.kind === k.ClassDeclaration && has(k.ExportKeyword))
             result.declarations++;
         result.symbols++;
+        return { nested: depth };
     }
-    else if (node.kind === k.FunctionExpression || node.kind === k.ArrowFunction) {
-        nested++;
+    if (node.kind === k.FunctionExpression || node.kind === k.ArrowFunction) {
         result.symbols++;
+        return { nested: depth + 1 };
     }
-    else if ([k.FunctionDeclaration, k.MethodDeclaration, k.Constructor, k.GetAccessor, k.SetAccessor].includes(node.kind)) {
-        if (node.body && !node.asteriskToken) {
-            remember(result, 'definitions', node.name?.text);
-            if (node.kind === k.FunctionDeclaration && has(k.ExportKeyword))
-                result.declarations++;
-            outer = c.cognitive;
-            c.cognitive = 0;
-            if (node.kind !== k.GetAccessor && node.kind !== k.SetAccessor)
-                result.symbols++;
-        }
+    if ([k.FunctionDeclaration, k.MethodDeclaration, k.Constructor, k.GetAccessor, k.SetAccessor].includes(node.kind)) {
+        if (!node.body || node.asteriskToken)
+            return { nested: depth };
+        remember(result, 'definitions', node.name?.text);
+        if (node.kind === k.FunctionDeclaration && has(k.ExportKeyword))
+            result.declarations++;
+        const outer = c.cognitive;
+        c.cognitive = 0;
+        if (node.kind !== k.GetAccessor && node.kind !== k.SetAccessor)
+            result.symbols++;
+        return { nested: depth, outer };
     }
-    else if (node.kind === k.VariableDeclarationList) {
+    if (node.kind === k.VariableDeclarationList) {
         if (!(node.flags & ts.NodeFlags.Const))
             result.mutable += node.declarations.length;
+        return { nested: depth };
     }
-    else if (node.kind === k.CaseClause || node.kind === k.DoStatement) {
+    if (node.kind === k.CaseClause || node.kind === k.DoStatement) {
         result.complexity++;
+        return { nested: depth };
     }
-    else if (node.kind === k.SwitchStatement) {
+    if (node.kind === k.SwitchStatement) {
         c.cognitive += 1 + depth;
-        nested++;
+        return { nested: depth + 1 };
     }
-    else if ([k.IfStatement, k.ForStatement, k.ForInStatement, k.ForOfStatement, k.WhileStatement, k.CatchClause, k.ConditionalExpression].includes(node.kind)) {
+    if ([k.IfStatement, k.ForStatement, k.ForInStatement, k.ForOfStatement, k.WhileStatement, k.CatchClause, k.ConditionalExpression].includes(node.kind)) {
         result.complexity++;
+        let nested = depth;
         if (parent?.kind === k.IfStatement && parent.elseStatement === node)
             c.cognitive++;
         else {
@@ -164,10 +176,14 @@ function visitScriptNode(c, node, depth = 0, parent) {
         }
         if (node.elseStatement)
             c.cognitive++;
+        return { nested };
     }
-    else if (node.kind === k.BinaryExpression) {
+    if (node.kind === k.BinaryExpression)
         handleBinaryExpr(c, node, parent);
-    }
+    return { nested: depth };
+}
+function visitScriptNode(c, node, depth = 0, parent) {
+    const { nested, outer } = visitImportOrCall(c, node) ? { nested: depth, outer: undefined } : visitDeclOrControl(c, node, depth, parent);
     ts.forEachChild(node, (child) => visitScriptNode(c, child, nested, node));
     if (outer !== undefined) {
         c.record(c.cognitive, true);
@@ -211,19 +227,15 @@ function readConfig(file, text) {
             return { name: data.name, entries };
         }
         const opts = data?.compilerOptions;
-        if (opts?.paths && typeof opts.paths === 'object') {
+        if (opts?.paths && typeof opts.paths === 'object')
             return { aliases: opts.paths, base: typeof opts.baseUrl === 'string' ? opts.baseUrl : '.' };
-        }
     }
     catch { /* 允许编辑中的不完整配置 */ }
 }
 export function analyze(file, text, budget) {
     const language = languageOf(file) || 'Text';
     const loc = sourceLines(text.split(/\r?\n/), language);
-    const metrics = {
-        complexity: loc ? 1 : 0, symbols: 0, mutable: 0, cognitive: 0,
-        cognitivePeak: 0, cognitiveTotal: 0, abstracts: 0, declarations: 0, leaks: 0,
-    };
+    const metrics = { complexity: loc ? 1 : 0, symbols: 0, mutable: 0, cognitive: 0, cognitivePeak: 0, cognitiveTotal: 0, abstracts: 0, declarations: 0, leaks: 0 };
     const result = { language, loc, ...metrics, imports: [] };
     if (language === 'JSON') {
         const config = readConfig(file, text);

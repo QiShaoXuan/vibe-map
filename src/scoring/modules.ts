@@ -25,18 +25,29 @@ export interface PartitionedModule {
 const dir = (filePath: string) => (filePath.includes('/') ? filePath.slice(0, filePath.lastIndexOf('/')) : '.')
 const manifest = /^(?:package\.json|Cargo\.toml|go\.mod|Package\.swift|pyproject\.toml|pom\.xml|build\.gradle(?:\.kts)?|.+\.[cf]sproj)$/
 const weights = [1, 1, .065, .04, .52, .4, .001, .001]
+const containers = new Set(['apps', 'crates', 'packages', 'services'])
+const wrappers = new Set(['src', 'source', 'lib', 'internal'])
+const styleNames: Record<ArchFamily, string> = {
+  glass: 'SKIN', bauhaus: 'BAUHAUS', cyber: 'CYBERPUNK', deco: 'ART DECO',
+  pagoda: 'DOUGONG', sukiya: 'SUKIYA', helix: 'HELIX', dome: 'GEODESIC', future: 'FUTURIST',
+  gothic: 'GOTHIC', rotunda: 'ROTUNDA', meru: 'MERU',
+}
+
+function fileCategory(filePath: string, language: string): number {
+  if (/(?:^|\/)(?:tests|__tests__)\//.test(filePath) || /(?:_test\.|\.test\.|\.spec\.|_tests\.rs$)[^/]*$/.test(filePath)) return 4
+  if (/^(JSON|TOML|YAML|XML|INI)$/.test(language)) return 2
+  if (/^(Markdown|Text|AsciiDoc)$/.test(language)) return 3
+  if (/^(Shell|Dockerfile|Makefile|SQL)$/.test(language)) return 5
+  if (/^(HTML|CSS|SCSS|Vue|Svelte|Sass|Less)$/.test(language)) return 1
+  return /^(Unknown|SVG|Other)$/.test(language) ? 7 : 0
+}
 
 function classify(f: FileFact): ClassifiedFile {
   const filePath = f.path
   const language = /\.tsx$/i.test(filePath) ? 'TSX' : /\.scss$/i.test(filePath) ? 'SCSS' : f.language || 'Unknown'
-  const category = /(?:^|\/)(?:tests|__tests__)\//.test(filePath) || /(?:_test\.|\.test\.|\.spec\.|_tests\.rs$)[^/]*$/.test(filePath) ? 4 :
-    /^(JSON|TOML|YAML|XML|INI)$/.test(language) ? 2 :
-    /^(Markdown|Text|AsciiDoc)$/.test(language) ? 3 :
-    /^(Shell|Dockerfile|Makefile|SQL)$/.test(language) ? 5 :
-    /^(HTML|CSS|SCSS|Vue|Svelte|Sass|Less)$/.test(language) ? 1 :
-    /^(Unknown|SVG|Other)$/.test(language) ? 7 : 0
-  const weight = (/(?:\.lock|\.svg)$|(?:^|\/)package-lock\.json$/i.test(filePath) ? .001 : weights[category]) *
-    (/(?:^|\/)(vendor|third_party|third-party)\//.test(filePath) ? .035 : 1)
+  const category = fileCategory(filePath, language)
+  const baseW = /(?:\.lock|\.svg)$|(?:^|\/)package-lock\.json$/i.test(filePath) ? .001 : weights[category]
+  const weight = baseW * (/(?:^|\/)(vendor|third_party|third-party)\//.test(filePath) ? .035 : 1)
   return { ...f, language, category, weight }
 }
 
@@ -73,18 +84,16 @@ const basename = (p: string, project: string) => {
   const base = rawPath(p).replace(/\/src$/, '')
   return !base || base === 'src' ? project : base.split('/').at(-1)!
 }
-const containers = new Set(['apps', 'crates', 'packages', 'services'])
-const wrappers = new Set(['src', 'source', 'lib', 'internal'])
+const byBuilding = (a: PartitionedModule, b: PartitionedModule) =>
+  b.priority - a.priority || compare(rawPath(a.path), rawPath(b.path)) || compare(a.name, b.name)
 
 function boundaries(filePath: string, roots: Set<string>): [string, string] {
   let primary = '', secondary = '', prefix = '', container = false
   for (const part of filePath.split('/')) {
     prefix = prefix ? prefix + '/' + part : part
     if (/^(vendor|third_party|third-party)$/.test(part)) return [prefix, prefix]
-    if (container || roots.has(prefix)) {
-      primary = prefix
-      secondary = ''
-    } else if (!secondary && !wrappers.has(part)) secondary = prefix
+    if (container || roots.has(prefix)) { primary = prefix; secondary = '' }
+    else if (!secondary && !wrappers.has(part)) secondary = prefix
     container = containers.has(part)
   }
   primary ||= secondary || filePath
@@ -99,9 +108,7 @@ function districtKeys(folders: Map<string, ClassifiedFile[]>, roots: Set<string>
   const pairs = new Map<string, [string, string]>(), parents = new Map<string, number>(), children = new Map<string, number>()
   for (const p of folders.keys()) {
     const pair = boundaries(p, roots)
-    pairs.set(p, pair)
-    increment(parents, pair[0])
-    increment(children, pair[1])
+    pairs.set(p, pair); increment(parents, pair[0]); increment(children, pair[1])
   }
   const keys = new Map<string, string>()
   for (const [p, [parent, sub]] of pairs) {
@@ -110,28 +117,20 @@ function districtKeys(folders: Map<string, ClassifiedFile[]>, roots: Set<string>
   return keys
 }
 
-const styleNames: Record<ArchFamily, string> = {
-  glass: 'SKIN', bauhaus: 'BAUHAUS', cyber: 'CYBERPUNK', deco: 'ART DECO',
-  pagoda: 'DOUGONG', sukiya: 'SUKIYA', helix: 'HELIX', dome: 'GEODESIC', future: 'FUTURIST',
-  gothic: 'GOTHIC', rotunda: 'ROTUNDA', meru: 'MERU',
-}
+interface DistrictBucket { id: string; items: PartitionedModule[]; priority: number; label?: string }
 
-const byBuilding = (a: PartitionedModule, b: PartitionedModule) =>
-  b.priority - a.priority || compare(rawPath(a.path), rawPath(b.path)) || compare(a.name, b.name)
-
-interface DistrictBucket {
-  id: string
-  items: PartitionedModule[]
-  priority: number
-  label?: string
+function mergeOverflowDistricts(ordered: DistrictBucket[]) {
+  const rest = ordered.splice(40)
+  let root = ordered.find(d => d.id === '.')
+  if (!root) { root = { id: '.', items: [], priority: 0 }; ordered.push(root) }
+  for (const d of rest) for (const b of d.items) root.items.push(b)
 }
 
 function districtsFor(all: PartitionedModule[], project: string, limit: boolean): DistrictBucket[] {
   const districts = new Map<string, DistrictBucket>()
   for (const b of all) {
-    const id = b.district
-    if (!districts.has(id)) districts.set(id, { id, items: [], priority: 0 })
-    districts.get(id)!.items.push(b)
+    if (!districts.has(b.district)) districts.set(b.district, { id: b.district, items: [], priority: 0 })
+    districts.get(b.district)!.items.push(b)
   }
   const ordered = [...districts.values()]
   for (const d of ordered) {
@@ -139,65 +138,71 @@ function districtsFor(all: PartitionedModule[], project: string, limit: boolean)
     for (const b of d.items) d.priority = round(d.priority + b.priority)
   }
   ordered.sort((a, b) => b.priority - a.priority || compare(rawPath(a.id), rawPath(b.id)))
-  if (limit && ordered.length > 40) {
-    const rest = ordered.splice(40)
-    let root = ordered.find(d => d.id === '.')
-    if (!root) {
-      root = { id: '.', items: [], priority: 0 }
-      ordered.push(root)
-    }
-    for (const d of rest) for (const b of d.items) root.items.push(b)
-  }
+  if (limit && ordered.length > 40) mergeOverflowDistricts(ordered)
   const counts = new Map<string, number>()
-  for (const d of ordered) {
-    d.label = basename(d.id, project).toUpperCase()
-    increment(counts, d.label)
-  }
+  for (const d of ordered) { d.label = basename(d.id, project).toUpperCase(); increment(counts, d.label) }
   for (const d of ordered) {
     if ((counts.get(d.label!) ?? 0) > 1) d.label = rawPath(d.id).toUpperCase() || '/'
-    for (const b of d.items) {
-      b.district = d.id
-      b.districtPriority = d.priority
-      b.districtLabel = d.label
-    }
+    for (const b of d.items) { b.district = d.id; b.districtPriority = d.priority; b.districtLabel = d.label }
   }
   return ordered
 }
 
+function compactDistrictBucket(d: DistrictBucket, keep: Set<PartitionedModule>): PartitionedModule[] {
+  const groups = new Map<string, PartitionedModule[]>()
+  const items = d.items.filter(b => keep.has(b))
+  for (const b of d.items) {
+    if (keep.has(b)) continue
+    const style = styleNames[family(b.language)]
+    if (!groups.has(style)) groups.set(style, [])
+    groups.get(style)!.push(b)
+  }
+  for (const [style, group] of groups) {
+    if (group.length === 1) { items.push(group[0]); continue }
+    items.push({
+      ...group[0], id: d.id + ' · ' + style + ' · …', path: d.id, files: group.flatMap(b => b.files),
+      moduleCount: group.length, name: d.label + ' · ' + style + ' ×' + group.length,
+      priority: priority(group.map(b => b.files)),
+    })
+  }
+  return items.sort(byBuilding)
+}
+
 function compact(all: PartitionedModule[], districts: DistrictBucket[]): PartitionedModule[] {
   if (all.length <= 208) return all
-  const keep = new Set<PartitionedModule>(), candidates: PartitionedModule[] = [], result: PartitionedModule[] = []
+  const keep = new Set<PartitionedModule>(), candidates: PartitionedModule[] = []
   for (const d of districts) {
     d.items.sort(byBuilding)
     keep.add(d.items[0])
     for (let i = 1; i < d.items.length; i++) candidates.push(d.items[i])
   }
   candidates.sort((a, b) => b.priority - a.priority)
-  for (const b of candidates) {
-    if (keep.size === 208) break
-    keep.add(b)
+  for (const b of candidates) { if (keep.size === 208) break; keep.add(b) }
+  return districts.flatMap(d => compactDistrictBucket(d, keep))
+}
+
+function splitFolderModules(p: string, list: ClassifiedFile[], district: string, project: string): PartitionedModule[] {
+  const langs = new Map<string, ClassifiedFile[]>(), extra: ClassifiedFile[] = []
+  for (const f of list) {
+    if (!(0x33 & (1 << f.category))) { extra.push(f); continue }
+    if (!langs.has(f.language)) langs.set(f.language, [])
+    langs.get(f.language)!.push(f)
   }
-  for (const d of districts) {
-    const groups = new Map<string, PartitionedModule[]>()
-    const items = d.items.filter(b => keep.has(b))
-    for (const b of d.items) {
-      if (keep.has(b)) continue
-      const style = styleNames[family(b.language)]
-      if (!groups.has(style)) groups.set(style, [])
-      groups.get(style)!.push(b)
+  const sidecar = !langs.size
+  const rep = sidecar ? extra.reduce((a, b) => (a.weight * (size(a) + 1024) >= b.weight * (size(b) + 1024) ? a : b)) : null
+  if (sidecar && rep) langs.set(rep.language, [])
+  const sorted = [...langs].map(([lang, listFiles]) => [lang, listFiles, priority([listFiles])] as const)
+    .sort((a, b) => b[2] - a[2] || compare(a[0], b[0]))
+  sorted[0][1].push(...extra)
+  const split = sorted.length > 1
+  const repFile = rep?.path.split('/').pop()
+  return sorted.map(([language, listFiles]) => {
+    const suffix = split ? ' · ' + language : repFile && manifest.test(repFile) ? ' · ' + repFile : ''
+    return {
+      id: split ? p + suffix : p, path: p, name: basename(p, project) + suffix, language,
+      files: listFiles, sidecar, district, priority: priority([listFiles]), split, moduleCount: 1,
     }
-    for (const [style, group] of groups) {
-      const first = group[0], moduleCount = group.length
-      if (moduleCount === 1) { items.push(first); continue }
-      const files = group.flatMap(b => b.files)
-      items.push({
-        ...first, id: d.id + ' · ' + style + ' · …', path: d.id, files, moduleCount,
-        name: d.label + ' · ' + style + ' ×' + moduleCount, priority: priority(group.map(b => b.files)),
-      })
-    }
-    for (const b of items.sort(byBuilding)) result.push(b)
-  }
-  return result
+  })
 }
 
 export function partition(files: FileFact[], project = '.', limit = true): PartitionedModule[] {
@@ -209,31 +214,7 @@ export function partition(files: FileFact[], project = '.', limit = true): Parti
     folders.get(p)!.push(classify(raw))
   }
   const keys = districtKeys(folders, roots)
-  for (const [p, list] of folders) {
-    const langs = new Map<string, ClassifiedFile[]>(), extra: ClassifiedFile[] = []
-    for (const f of list) {
-      if (!(0x33 & (1 << f.category))) { extra.push(f); continue }
-      if (!langs.has(f.language)) langs.set(f.language, [])
-      langs.get(f.language)!.push(f)
-    }
-    const sidecar = !langs.size
-    const representative = sidecar
-      ? extra.reduce((a, b) => (a.weight * (size(a) + 1024) >= b.weight * (size(b) + 1024) ? a : b))
-      : null
-    if (sidecar && representative) langs.set(representative.language, [])
-    const sorted = [...langs].map(([lang, listFiles]) => [lang, listFiles, priority([listFiles])] as const)
-      .sort((a, b) => b[2] - a[2] || compare(a[0], b[0]))
-    sorted[0][1].push(...extra)
-    const split = sorted.length > 1
-    for (const [language, listFiles] of sorted) {
-      const file = representative?.path.split('/').pop()
-      const suffix = split ? ' · ' + language : file && manifest.test(file) ? ' · ' + file : ''
-      all.push({
-        id: split ? p + suffix : p, path: p, name: basename(p, project) + suffix, language,
-        files: listFiles, sidecar, district: keys.get(p)!, priority: priority([listFiles]), split, moduleCount: 1,
-      })
-    }
-  }
+  for (const [p, list] of folders) all.push(...splitFolderModules(p, list, keys.get(p)!, project))
   const districts = districtsFor(all, project, limit)
   const result = limit ? compact(all, districts) : all
   const used = new Set<string>()

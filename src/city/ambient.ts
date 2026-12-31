@@ -75,42 +75,43 @@ function spawnAircraftOn(st: AmbientWorldState, forcedKind?: AircraftKind): Airc
   return craft
 }
 
+function appendAircraftTrail(c: Aircraft) {
+  if (c.kind === 'airship') return
+  const last = c.trail[c.trail.length - 1], rx = -c.dy, ry = c.dx
+  if (c.kind === 'jet' && c.trailRight) {
+    const bx = c.x - c.dx * 0.32 * c.scale, by = c.y - c.dy * 0.32 * c.scale, bz = c.z - 0.05 * c.scale
+    const lPt: Point3 = [bx - rx * 0.46 * c.scale, by - ry * 0.46 * c.scale, bz]
+    const rPt: Point3 = [bx + rx * 0.46 * c.scale, by + ry * 0.46 * c.scale, bz]
+    if (!last || Math.hypot(lPt[0] - last[0], lPt[1] - last[1]) >= 0.65) {
+      c.trail.push(lPt); c.trailRight.push(rPt)
+      if (c.trail.length > 26) { c.trail.shift(); c.trailRight.shift() }
+    }
+    return
+  }
+  const tailPt: Point3 = [c.x - c.dx * 0.72 * c.scale, c.y - c.dy * 0.72 * c.scale, c.z]
+  if (!last || Math.hypot(tailPt[0] - last[0], tailPt[1] - last[1]) >= 0.75) {
+    c.trail.push(tailPt)
+    if (c.trail.length > 18) c.trail.shift()
+  }
+}
+
 function stepAircraft(st: AmbientWorldState, dt: number) {
   const craftScale = st.timelinePlaying ? 2.0 : 1.0
   for (let i = st.aircraft.length - 1; i >= 0; i--) {
     const c = st.aircraft[i]
-    c.age += dt
-    c.traveled += c.speed * craftScale * dt
+    c.age += dt; c.traveled += c.speed * craftScale * dt
     c.z += (c.targetZ - c.z) * Math.min(1, dt * 4)
     const u = clamp(c.traveled / Math.max(1, c.totalDist), 0, 1)
-    c.x = c.startX + (c.endX - c.startX) * u
-    c.y = c.startY + (c.endY - c.startY) * u
+    c.x = c.startX + (c.endX - c.startX) * u; c.y = c.startY + (c.endY - c.startY) * u
     c.alpha = Math.min(smoothstep(u / 0.16), smoothstep((1 - u) / 0.16))
-    if (c.kind !== 'airship') {
-      const last = c.trail[c.trail.length - 1], rx = -c.dy, ry = c.dx
-      if (c.kind === 'jet' && c.trailRight) {
-        const lPt: Point3 = [c.x - c.dx * 0.32 * c.scale - rx * 0.46 * c.scale, c.y - c.dy * 0.32 * c.scale - ry * 0.46 * c.scale, c.z - 0.05 * c.scale]
-        const rPt: Point3 = [c.x - c.dx * 0.32 * c.scale + rx * 0.46 * c.scale, c.y - c.dy * 0.32 * c.scale + ry * 0.46 * c.scale, c.z - 0.05 * c.scale]
-        if (!last || Math.hypot(lPt[0] - last[0], lPt[1] - last[1]) >= 0.65) {
-          c.trail.push(lPt); c.trailRight.push(rPt)
-          if (c.trail.length > 26) { c.trail.shift(); c.trailRight.shift() }
-        }
-      } else {
-        const tailPt: Point3 = [c.x - c.dx * 0.72 * c.scale, c.y - c.dy * 0.72 * c.scale, c.z]
-        if (!last || Math.hypot(tailPt[0] - last[0], tailPt[1] - last[1]) >= 0.75) {
-          c.trail.push(tailPt)
-          if (c.trail.length > 18) c.trail.shift()
-        }
-      }
-    }
+    appendAircraftTrail(c)
     if (u >= 1) st.aircraft.splice(i, 1)
   }
-  if (st.network.obstacles.length || st.network.edges.length) {
-    st.aircraftSpawnTimer -= dt
-    if (st.aircraftSpawnTimer <= 0) {
-      if (st.aircraft.length < st.maxAircraft) spawnAircraftOn(st)
-      st.aircraftSpawnTimer = AIRCRAFT_MIN_INTERVAL + st.rand() * (AIRCRAFT_MAX_INTERVAL - AIRCRAFT_MIN_INTERVAL)
-    }
+  if (!st.network.obstacles.length && !st.network.edges.length) return
+  st.aircraftSpawnTimer -= dt
+  if (st.aircraftSpawnTimer <= 0) {
+    if (st.aircraft.length < st.maxAircraft) spawnAircraftOn(st)
+    st.aircraftSpawnTimer = AIRCRAFT_MIN_INTERVAL + st.rand() * (AIRCRAFT_MAX_INTERVAL - AIRCRAFT_MIN_INTERVAL)
   }
 }
 

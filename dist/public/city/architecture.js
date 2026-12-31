@@ -69,18 +69,15 @@ export function morphology({ metrics: m = {}, score = {} }) {
     const ind = m.ind ?? score.ind ?? 100;
     const quality = clamp(m.ind != null && m.inf != null
         ? Math.min(m.ceiling ?? 100, ind ** .58 * m.inf ** .42) : score.aai ?? 100, 0, 100);
-    const flag = !!(m.flags & 1);
+    const flag = !!(m.flags & 1), quiet = quality >= 62 && !flag, risk = 1 - quality / 100, hotspot = m.hotspot ?? 0;
     const stress = unit(Math.max(m.knot ?? 0, .7 * (m.propagation ?? 0) + .3 * (m.size ?? 0)));
-    const quiet = quality >= 62 && !flag;
-    const risk = 1 - quality / 100;
-    const hotspot = m.hotspot ?? 0;
+    const severity = quiet ? 0 : quality < 42 ? unit((stress - .2) / .65) ** 1.3 : .55 * unit((stress - .26) / .66) ** 1.5;
+    const emphasis = quiet ? 0 : quality < 42 || (flag && quality < 48) ? 1 : .5;
+    const level = quiet || hotspot <= .45 ? 0 : hotspot > .72 ? 2 : 1;
     return {
-        independence: unit(ind / 100), scale: .72 + .38 * quality / 100,
-        severity: quiet ? 0 : quality < 42 ? unit((stress - .2) / .65) ** 1.3 : .55 * unit((stress - .26) / .66) ** 1.5,
-        emphasis: quiet ? 0 : quality < 42 || (flag && quality < 48) ? 1 : .5,
+        independence: unit(ind / 100), scale: .72 + .38 * quality / 100, severity, emphasis, level,
         complexity: !quiet && m.tail >= .28 ? unit(m.tail) : 0,
         bands: !quiet && m.cohesion >= .35 ? 2 + Math.round(2 * unit((m.cohesion - .35) / .55)) : 0,
-        level: quiet || hotspot <= .45 ? 0 : hotspot > .72 ? 2 : 1,
         lineGain: .75 + .7 * unit((risk - .22) / .68),
         highlight: .68 * unit((.6 * hotspot + .4 * risk - .28) / .67),
     };
@@ -168,15 +165,7 @@ function corePanel(s, a, bPt, lo, hi, fill) {
         lo = z;
     }
 }
-function coreCap(s, r, z, material) {
-    const sliced = s.cut < 1 && z === s.cut, tint = sliced ? section : material;
-    const edge = sliced ? rgba(section, .95) : s.outline;
-    const fill = !sliced && s.kind === 'bauhaus'
-        ? rgba(mix(tint, s.vellum, s.dark ? .35 : .68), s.dark ? .42 : .58)
-        : rgba(mix(tint, s.paper, sliced ? .52 : s.dark ? .32 : .58), sliced ? .86 : s.dark ? .34 : .48);
-    s.faces.push({ p: r, fill, stroke: edge, width: s.selected ? 1.05 : s.lineWidth, floor: coreFloorAt(s, z - 1e-9) });
-    if (!sliced && (!s.detail || s.kind === 'bauhaus' || s.variant))
-        return;
+function drawCapInset(s, r, z, sliced, edge) {
     const center = [0, 0, z * s.H];
     for (const p of r) {
         center[0] += p[0] / r.length;
@@ -184,61 +173,82 @@ function coreCap(s, r, z, material) {
     }
     const inside = (shrink) => r.map(v => mix(v, center, shrink));
     coreRim(s, inside(.12), sliced ? edge : s.hair, .48);
-    if (sliced) {
-        const core = inside(.7);
-        coreRim(s, core, edge, .85);
-        for (let i = 0; i < r.length; i++)
-            coreRule(s, r[i], core[i], edge, .48);
-    }
+    if (!sliced)
+        return;
+    const core = inside(.7);
+    coreRim(s, core, edge, .85);
+    for (let i = 0; i < r.length; i++)
+        coreRule(s, r[i], core[i], edge, .48);
 }
-function toneForMode(s, mode, material, light, i) {
-    if (mode === 'glass')
-        return rgba(s.dark ? mix(material, s.paper, i % 2 ? .32 : .14) : mix(material, s.vellum, i % 2 ? .52 : .26), s.selected ? .34 : .28);
+function coreCap(s, r, z, material) {
+    const sliced = s.cut < 1 && z === s.cut, tint = sliced ? section : material;
+    const edge = sliced ? rgba(section, .95) : s.outline;
+    const paperRef = !sliced && s.kind === 'bauhaus' ? s.vellum : s.paper;
+    const ratio = sliced ? .52 : s.dark ? (!sliced && s.kind === 'bauhaus' ? .35 : .32) : (!sliced && s.kind === 'bauhaus' ? .68 : .58);
+    const alpha = sliced ? .86 : s.dark ? (s.kind === 'bauhaus' ? .42 : .34) : (s.kind === 'bauhaus' ? .58 : .48);
+    s.faces.push({ p: r, fill: rgba(mix(tint, paperRef, ratio), alpha), stroke: edge, width: s.selected ? 1.05 : s.lineWidth, floor: coreFloorAt(s, z - 1e-9) });
+    if (sliced || (s.detail && s.kind !== 'bauhaus' && !s.variant))
+        drawCapInset(s, r, z, sliced, edge);
+}
+function toneForSpecialMode(s, mode, material, light, i) {
+    if (mode === 'glass') {
+        const rgb = s.dark ? mix(material, s.paper, i % 2 ? .32 : .14) : mix(material, s.vellum, i % 2 ? .52 : .26);
+        return rgba(rgb, s.selected ? .34 : .28);
+    }
     if (mode === 'shaft' || mode === 'stucco') {
-        const tint = mix(s.vellum, material, s.dark ? (i % 2 ? .42 : .26) : (i % 2 ? .44 : .22));
-        return rgba(tint, mode === 'shaft' ? .36 : s.selected ? .44 : .38);
+        const ratio = s.dark ? (i % 2 ? .42 : .26) : (i % 2 ? .44 : .22);
+        return rgba(mix(s.vellum, material, ratio), mode === 'shaft' ? .36 : s.selected ? .44 : .38);
     }
     if (mode === 'pod')
         return rgba(mix(material, s.paper, .46 + light * .18), .48);
-    if (mode === 'rotunda')
-        return rgba(s.dark ? mix(material, s.paper, .34 + light * .18) : mix(s.vellum, material, .34 - light * .16), s.selected ? .54 : .46);
-    const band = mode === 'band', shade = (band ? .36 : .52) + light * .20;
-    const alpha = band ? .46 : mode === 'crown' ? .40 : mode === 'lattice' ? .22 : s.wire ? .26 : .34;
+    if (mode !== 'rotunda')
+        return null;
+    const rgb = s.dark ? mix(material, s.paper, .34 + light * .18) : mix(s.vellum, material, .34 - light * .16);
+    return rgba(rgb, s.selected ? .54 : .46);
+}
+function toneForMode(s, mode, material, light, i) {
+    const special = toneForSpecialMode(s, mode, material, light, i);
+    if (special)
+        return special;
+    const shade = (mode === 'band' ? .36 : .52) + light * .20;
+    const modeAlpha = { band: .46, crown: .40, lattice: .22 };
+    const alpha = modeAlpha[mode] ?? (s.wire ? .26 : .34);
     return rgba(mix(material, s.paper, s.dark ? shade * .5 : shade), alpha * (s.small ? .78 : s.selected ? 1.12 : 1));
+}
+function mullionCountFor(s, len, mode) {
+    if (s.kind === 'glass' && s.detail === 2 && mode === 'wall')
+        return 10;
+    if (s.kind === 'glass' && s.tower)
+        return [3, 5, 10][s.detail];
+    if (!s.detail)
+        return 3;
+    return clamp(Math.round(len / (s.detail === 2 ? 1.4 : 2.7)), 3, s.detail === 2 ? 12 : 6);
+}
+function drawWallMullions(s, base, bottom, crown, i, j, mode) {
+    const count = mullionCountFor(s, Math.hypot(base[j][0] - base[i][0], base[j][1] - base[i][1]), mode);
+    const w = s.detail ? .46 : .35;
+    for (let k = 1; k < count; k++)
+        coreRule(s, mix(bottom[i], bottom[j], k / count), mix(crown[i], crown[j], k / count), s.hair, w);
 }
 function coreLiftMullions(s, base, bottom, crown, mode, material) {
     const ec = base.length;
     const verticalInk = mode === 'stucco' ? rgba(mix(s.ink, material, .28), .74) : mode === 'facet' || mode === 'shaft' ? s.hair : s.outline;
+    const needDetail = s.detail > 0 || (s.kind === 'glass' && s.tower);
     for (let i = 0; i < ec; i++) {
         const j = (i + 1) % ec;
         if (s.detail || ec <= 4)
             coreRule(s, bottom[i], crown[i], verticalInk, s.lineWidth);
-        if (!s.detail && !(s.kind === 'glass' && s.tower))
+        if (!needDetail)
             continue;
         if (mode === 'facet')
             coreRule(s, bottom[i], crown[j], s.hair, .52);
-        else if ((mode === 'wall' || mode === 'crown') && ec === 4) {
-            const len = Math.hypot(base[j][0] - base[i][0], base[j][1] - base[i][1]);
-            const count = s.kind === 'glass' && s.detail === 2 && mode === 'wall' ? 10 : s.kind === 'glass' && s.tower ? [3, 5, 10][s.detail] : !s.detail ? 3 : clamp(Math.round(len / (s.detail === 2 ? 1.4 : 2.7)), 3, s.detail === 2 ? 12 : 6);
-            for (let k = 1; k < count; k++)
-                coreRule(s, mix(bottom[i], bottom[j], k / count), mix(crown[i], crown[j], k / count), s.hair, s.detail ? .46 : .35);
-        }
+        else if ((mode === 'wall' || mode === 'crown') && ec === 4)
+            drawWallMullions(s, base, bottom, crown, i, j, mode);
     }
 }
-function coreLift(s, lo, hi, base, top = base, material = s.main, mode = 'wall') {
-    const eps = 1e-12;
-    if (lo >= s.cut - eps || hi <= lo)
-        return;
-    const end = hi >= s.cut - eps ? s.cut : hi, bottom = coreRingAt(s, base, lo), crown = coreRingAt(s, top, hi), ec = base.length;
-    const ring = (t) => t === hi ? crown : bottom.map((a, i) => mix(a, crown[i], (t - lo) / (hi - lo)));
-    const tones = bottom.map(([x, y], i) => {
-        const [u, v] = bottom[(i + 1) % ec];
-        const light = ((v - y) * .8 + (u - x) * .6) / (Math.hypot(u - x, v - y) || 1);
-        return toneForMode(s, mode, material, light, i);
-    });
+function pushLiftFloors(s, lo, end, bottom, ring, tones, width) {
+    const eps = 1e-12, ec = bottom.length;
     let r = bottom;
-    const noStroke = (s.small && s.n === 1) || ['stucco', 'pod', 'glass', 'shaft', 'rotunda'].includes(mode);
-    const width = noStroke ? 0 : mode === 'lattice' ? s.slabWidth * .28 : s.slabWidth;
     for (let f = coreFloorAt(s, lo); f < s.n; f++) {
         const t = (f + 1) / s.n >= end - eps ? end : (f + 1) / s.n, next = ring(t);
         for (let i = 0; i < ec; i++) {
@@ -249,12 +259,27 @@ function coreLift(s, lo, hi, base, top = base, material = s.main, mode = 'wall')
         if (t >= end)
             break;
     }
+    return r;
+}
+function coreLift(s, lo, hi, base, top = base, material = s.main, mode = 'wall') {
+    const eps = 1e-12;
+    if (lo >= s.cut - eps || hi <= lo)
+        return;
+    const end = hi >= s.cut - eps ? s.cut : hi, bottom = coreRingAt(s, base, lo), crown = coreRingAt(s, top, hi), ec = base.length;
+    const ring = (t) => t === hi ? crown : bottom.map((a, i) => mix(a, crown[i], (t - lo) / (hi - lo)));
+    const tones = bottom.map(([x, y], i) => {
+        const [u, v] = bottom[(i + 1) % ec];
+        return toneForMode(s, mode, material, ((v - y) * .8 + (u - x) * .6) / (Math.hypot(u - x, v - y) || 1), i);
+    });
+    const noStroke = (s.small && s.n === 1) || ['stucco', 'pod', 'glass', 'shaft', 'rotunda'].includes(mode);
+    const width = noStroke ? 0 : mode === 'lattice' ? s.slabWidth * .28 : s.slabWidth;
+    const topRing = pushLiftFloors(s, lo, end, bottom, ring, tones, width);
     if (end === s.cut)
-        coreCap(s, r, s.cut, material);
+        coreCap(s, topRing, s.cut, material);
     else if (mode === 'glass')
-        coreRim(s, r, s.outline, s.lineWidth);
+        coreRim(s, topRing, s.outline, s.lineWidth);
     else if (s.detail && !['facet', 'lattice', 'stucco', 'rotunda'].includes(mode))
-        coreRim(s, r, s.hair, .45);
+        coreRim(s, topRing, s.hair, .45);
     if (mode === 'lattice' || mode === 'rotunda')
         return;
     if (mode === 'stucco' || mode === 'pod')
@@ -267,20 +292,22 @@ function coreDeck(s, t, r, material = s.main) {
     const paint = s.kind === 'bauhaus' ? rgba(mix(material, s.vellum, s.dark ? .35 : .72), s.dark ? .36 : .52) : rgba(mix(material, s.paper, s.dark ? .32 : .62), s.dark ? .30 : .44);
     s.faces.push({ p: coreRingAt(s, r, t), fill: paint, stroke: s.outline, width: s.lineWidth, floor: coreFloorAt(s, t - 1e-9) });
 }
+function drawBraceFace(s, lower, upper, i, j, count, steel, truss) {
+    const w1 = s.detail ? .68 : .46, w2 = s.detail ? .62 : .40, c2 = truss ? steel : s.outline;
+    for (let k = 0; k < count; k++) {
+        coreRule(s, mix(lower[i], upper[i], k / count), mix(lower[j], upper[j], (k + 1) / count), steel, w1);
+        if (truss || s.detail === 2)
+            coreRule(s, mix(lower[j], upper[j], k / count), mix(lower[i], upper[i], (k + 1) / count), c2, w2);
+    }
+}
 function coreBraces(s, lo, hi, base, top, count) {
     const truss = s.kind === 'glass';
     if ((!s.detail && !truss) || lo >= s.cut)
         return;
     const steel = truss ? (s.dark ? 'rgba(102,196,192,.56)' : 'rgba(27,84,86,.62)') : s.bright;
     const lower = coreRingAt(s, base, lo), upper = coreRingAt(s, top, hi);
-    for (let i = 0; i < base.length; i++) {
-        const j = (i + 1) % base.length;
-        for (let k = 0; k < count; k++) {
-            coreRule(s, mix(lower[i], upper[i], k / count), mix(lower[j], upper[j], (k + 1) / count), steel, s.detail ? .68 : .46);
-            if (truss || s.detail === 2)
-                coreRule(s, mix(lower[j], upper[j], k / count), mix(lower[i], upper[i], (k + 1) / count), truss ? steel : s.outline, s.detail ? .62 : .40);
-        }
-    }
+    for (let i = 0; i < base.length; i++)
+        drawBraceFace(s, lower, upper, i, (i + 1) % base.length, count, steel, truss);
 }
 function coreSunlitFrustum(s, lo, hi, baseRing, topRing, material = s.accent) {
     if (lo >= s.cut || hi <= lo)
@@ -369,26 +396,16 @@ function applyLeanShear(faces, lines, lean, H) {
                 }
             }
 }
-export function building(b) {
-    const kind = family(b.language), shape = morphology(b), pal = resolvePalette(b.theme);
-    const dark = pal.dark, paper = pal.brightPaperRgb, vellum = pal.vellumRgb, ink = pal.inkRgb;
-    const [style, lightPigment, lightAccent] = styles[kind];
-    const [pigment, accent] = dark ? darkStyles[kind] : [lightPigment, lightAccent];
-    const main = mix(pigment, ink, dark ? .08 * (1 - shape.independence) : .16 * (1 - shape.independence));
-    const faces = [], lines = [], result = { faces, lines, style };
-    const tiers = tiersFor(b), variant = kind === 'glass' ? glassVariant(b, tiers) : 0;
-    const blueprint = kind === 'bauhaus' || variant !== 0, footprint = blueprint ? .92 : 1;
-    const W = b.w * footprint, D = b.d * footprint, H = b.h;
-    if (!(W > 0 && D > 0 && H > 0))
-        return result;
+function createDraftCore(b, kind, shape, pal, main, accent, tiers, variant, W, D, H, faces, lines) {
     const detail = clamp(b.detail ?? 1, 0, 2), n = Math.max(b.files?.length || 0, 1);
     const cut = b.selected ? clamp(b.cut ?? 1, 0, 1) : 1;
     const tower = H / Math.min(W, D) > 2 || n >= 9, small = detail === 0 && !tower && !b.selected;
     const pitch = H / (Math.max(W, D) * n) * [13, 42, 112][detail];
-    const core = {
+    const dark = pal.dark, ink = pal.inkRgb;
+    return {
         kind, W, D, H, halfW: b.w * .5, halfD: b.d * .5, detail, n, cut, tiers, variant,
         tower, small, selected: !!b.selected, dark, wire: kind === 'glass' || kind === 'helix',
-        paper, vellum, ink, main, accent, shape, faces, lines,
+        paper: pal.brightPaperRgb, vellum: pal.vellumRgb, ink, main, accent, shape, faces, lines,
         outline: rgba(mix(main, ink, dark ? .45 : .78), b.selected ? .84 : small ? .58 : .68),
         hair: rgba(mix(main, ink, dark ? .32 : .64), b.selected ? .38 : small ? .20 : .28),
         faint: rgba(mix(main, ink, dark ? .25 : .55), b.selected ? .22 : .14),
@@ -396,7 +413,20 @@ export function building(b) {
         lineWidth: (detail === 2 ? .82 : small ? .52 : .62) * Math.min(1.18, shape.lineGain),
         slabWidth: (b.selected ? .36 : [.24, .30, .34][detail]) * clamp(pitch, .10, 1),
     };
-    if (!cut) {
+}
+export function building(b) {
+    const kind = family(b.language), shape = morphology(b), pal = resolvePalette(b.theme);
+    const [style, lightPigment, lightAccent] = styles[kind];
+    const [pigment, accent] = pal.dark ? darkStyles[kind] : [lightPigment, lightAccent];
+    const main = mix(pigment, pal.inkRgb, (pal.dark ? .08 : .16) * (1 - shape.independence));
+    const faces = [], lines = [], result = { faces, lines, style };
+    const tiers = tiersFor(b), variant = kind === 'glass' ? glassVariant(b, tiers) : 0;
+    const blueprint = kind === 'bauhaus' || variant !== 0, footprint = blueprint ? .92 : 1;
+    const W = b.w * footprint, D = b.d * footprint, H = b.h;
+    if (!(W > 0 && D > 0 && H > 0))
+        return result;
+    const core = createDraftCore(b, kind, shape, pal, main, accent, tiers, variant, W, D, H, faces, lines);
+    if (!core.cut) {
         coreCap(core, coreRingAt(core, coreBox(core, .9), 0), 0, main);
         return result;
     }

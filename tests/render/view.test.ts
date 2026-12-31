@@ -7,7 +7,7 @@ import {resolvePalette} from '../../src/city/palette.ts'
 
 const languages=['TypeScript','JavaScript','Go','Rust','Java','C++','Swift','Python','C','Ruby','JSON','Shell']
 
-test('左键直接绕楼，整圈后保持聚焦，平移独立，轻点仍可选楼',t=>{
+function testOrbitClick(t: any) {
   const globals={devicePixelRatio:1,requestAnimationFrame:()=>1,ResizeObserver:class{observe(){}},matchMedia:()=>({matches:true})}
   for(const [key,value] of Object.entries(globals)){
     const old=globalThis[key]
@@ -33,7 +33,6 @@ test('左键直接绕楼，整圈后保持聚焦，平移独立，轻点仍可�
   drag(0,0,{button:2})
   drag(90,0)
   assert.notEqual(view.vector(),before)
-  // The first move began exactly on a snap heading and used 45% gain.
   drag(2*Math.PI/.0075-90*.45,0)
   assert.equal(view.vector()===before,true)
   drag(0,55)
@@ -44,9 +43,9 @@ test('左键直接绕楼，整圈后保持聚焦，平移独立，轻点仍可�
   drag(-32,-14,{button:2})
   assert.equal(view.vector()===tilted,true)
   assert.equal(clicks.length,1)
-})
+}
 
-test('12 种建筑的剖切、楼层和三维坐标',()=>{
+function testAllArchBounds() {
   assert.equal(new Set(languages.map(styleFor)).size,12)
   for(const language of languages)for(const detail of [0,1,2])for(const cut of [.25,.5,1]){
     const b={language,detail,cut,selected:true,files:Array(12),w:14,d:16,h:32}
@@ -57,9 +56,9 @@ test('12 种建筑的剖切、楼层和三维坐标',()=>{
       assert.ok(Math.abs(x)<=7.01&&Math.abs(y)<=8.01&&z>=0&&z<=32*cut+.0001,language)
     }
   }
-})
+}
 
-test('导出多语言城市，标签转义、依赖曲线、相机和剖切可用',()=>{
+function testVectorExport() {
   const ctx={scale(){}}
   globalThis.devicePixelRatio=1
   globalThis.requestAnimationFrame=()=>1
@@ -79,9 +78,9 @@ test('导出多语言城市，标签转义、依赖曲线、相机和剖切可�
   cityView.zoom(1.5)
   cityView.configure({cut:.5})
   assert.notEqual(cityView.vector(),original)
-})
+}
 
-test('立面风险使用未舍入的质量分和循环标志',()=>{
+function testMorphologyRisk() {
   const at=(aai,flags=0)=>morphology({score:{aai},metrics:{flags,knot:1,tail:.4,cohesion:.9,hotspot:.73}})
   assert.equal(at(41.99).severity,1)
   assert.equal(at(42).severity,.55)
@@ -90,16 +89,16 @@ test('立面风险使用未舍入的质量分和循环标志',()=>{
   assert.equal(at(42).bands,4)
   assert.equal(at(42).level,2)
   assert.equal(at(62).level,0)
-})
+}
 
-test('文件标签考虑规模和活跃度，楼层索引不随排序变化',()=>{
+function testFileOrder() {
   const files=[{loc:120},{loc:110,edits:3},{loc:120},{loc:101,edits:40}]
   const rows=fileOrder(files)
   assert.deepEqual(rows.map(r=>r.i),[3,1,0,2])
   for(const {i,file} of rows)assert.equal(file,files[i])
-})
+}
 
-test('选中循环依赖显示双股红线，反向依赖不重复，关闭连线后隐藏',()=>{
+function testCycleRedLines() {
   globalThis.devicePixelRatio=1
   globalThis.requestAnimationFrame=()=>1
   globalThis.ResizeObserver=class{observe(){}}
@@ -115,9 +114,9 @@ test('选中循环依赖显示双股红线，反向依赖不重复，关闭连�
   const noLinks=view.vector()
   assert.doesNotMatch(noLinks,/#b34435/)
   assert.doesNotMatch(noLinks,/CYC ×2/)
-})
+}
 
-test('深蓝图与纸纹双色板、紧凑区 SEC.01 前缀和地下管道深度标注正常输出',()=>{
+function testDarkBlueprint() {
   const light=resolvePalette('light'),dark=resolvePalette('dark')
   assert.equal(light.canvas,'#fafafa')
   assert.equal(dark.canvas,'#0b121d')
@@ -142,9 +141,9 @@ test('深蓝图与纸纹双色板、紧凑区 SEC.01 前缀和地下管道深度
   assert.match(darkSvg,/#0b121d/)
   assert.match(darkSvg,/SEC\.01 · /)
   assert.doesNotMatch(darkSvg,/NaN|undefined|Infinity/)
-})
+}
 
-test('剖切模式输出语义楼层标高，支持多 Agent 差异化活动事件',()=>{
+function testCutAndMultiAgent() {
   const ctx={scale(){},save(){},restore(){},beginPath(){},arc(){},moveTo(){},lineTo(){},stroke(){},fill(){},setLineDash(){},roundRect(){},fillRect(){},fillText(){},strokeText(){},drawImage(){},clip(){}}
   globalThis.devicePixelRatio=1
   globalThis.requestAnimationFrame=()=>1
@@ -169,9 +168,9 @@ test('剖切模式输出语义楼层标高，支持多 Agent 差异化活动事�
   assert.equal(view.event({kind:'command',path:'beta/util.js',agent:'a2'}),'beta')
   assert.equal(view.event({kind:'agent',path:'alpha/three.ts',agent:'a2'}),'alpha')
   view.clearEvents()
-})
+}
 
-test('Git 帧切换平滑执行新建、成长与退场幽灵过渡，且 3D 实时动效正常绘制',t=>{
+function testGitGrowth(t: any) {
   let rafQueue=[],now=1000
   const calls=[]
   const ctx={
@@ -180,15 +179,9 @@ test('Git 帧切换平滑执行新建、成长与退场幽灵过渡，且 3D 实
     stroke(){},fill(){},setLineDash(){},roundRect(){},fillRect(){},
     fillText(txt){calls.push('text:'+txt)},strokeText(){},drawImage(){},clip(){}
   }
-  const origPerfNow=performance.now
-  const origDoc=globalThis.document
-  const origMM=globalThis.matchMedia
-  const origRAF=globalThis.requestAnimationFrame
+  const origPerfNow=performance.now, origDoc=globalThis.document, origMM=globalThis.matchMedia, origRAF=globalThis.requestAnimationFrame
   t.after(()=>{
-    performance.now=origPerfNow
-    globalThis.document=origDoc
-    globalThis.matchMedia=origMM
-    globalThis.requestAnimationFrame=origRAF
+    performance.now=origPerfNow; globalThis.document=origDoc; globalThis.matchMedia=origMM; globalThis.requestAnimationFrame=origRAF
   })
   performance.now=()=>now
   globalThis.document={hidden:false,createElement:()=>({width:0,height:0,getContext:()=>ctx})}
@@ -203,34 +196,35 @@ test('Git 帧切换平滑执行新建、成长与退场幽灵过渡，且 3D 实
     {path:'alpha/a.ts',loc:80,language:'TypeScript',growth:.5},
     {path:'legacy/old.ts',loc:120,language:'TypeScript',growth:1}
   ],edges:[]})
-  view.set(f1,null)
-  flush()
+  view.set(f1,null); flush()
 
-  // Frame 2: alpha grows, legacy is removed (ghost), gamma is newly born (+NEW).
   now=1100
   const f2=model({files:[
     {path:'alpha/a.ts',loc:260,language:'TypeScript',growth:1,status:'M'},
     {path:'gamma/new.ts',loc:140,language:'TypeScript',growth:1,status:'A'}
   ],edges:[]})
-  view.set(f2,null)
-  now=1250
-  flush()
+  view.set(f2,null); now=1250; flush()
   assert.ok(calls.some(c=>c==='text:+NEW'))
 
-  // Trigger multi-agent 3D isometric VFX + stacked hit counter.
   view.event({kind:'search',path:'alpha/a.ts',agent:'ag1'})
   view.event({kind:'read',path:'gamma/new.ts',agent:'ag1'})
   view.event({kind:'edit',path:'gamma/new.ts',agent:'ag1'})
   view.event({kind:'command',path:'alpha/a.ts',agent:'ag2'})
   view.event({kind:'agent',path:'gamma/new.ts',agent:'ag2'})
-  now=1450
-  flush()
+  now=1450; flush()
   assert.ok(calls.some(c=>c.includes('[SEARCH]')))
   assert.ok(calls.some(c=>c.includes('[READ] ×3')||c.includes('[WRITE ^] ×3')||c.includes('[WRITE ^] ×2')||c.includes('[AGENT]')))
   assert.ok(calls.includes('curve'))
 
-  // Advance past growth duration so ghosts and growth animations finish cleanly.
-  now=2200
-  flush()
-  view.clearEvents()
-})
+  now=2200; flush(); view.clearEvents()
+}
+
+test('左键直接绕楼，整圈后保持聚焦，平移独立，轻点仍可选楼', testOrbitClick)
+test('12 种建筑的剖切、楼层和三维坐标', testAllArchBounds)
+test('导出多语言城市，标签转义、依赖曲线、相机和剖切可用', testVectorExport)
+test('立面风险使用未舍入的质量分和循环标志', testMorphologyRisk)
+test('文件标签考虑规模和活跃度，楼层索引不随排序变化', testFileOrder)
+test('选中循环依赖显示双股红线，反向依赖不重复，关闭连线后隐藏', testCycleRedLines)
+test('深蓝图与纸纹双色板、紧凑区 SEC.01 前缀和地下管道深度标注正常输出', testDarkBlueprint)
+test('剖切模式输出语义楼层标高，支持多 Agent 差异化活动事件', testCutAndMultiAgent)
+test('Git 帧切换平滑执行新建、成长与退场幽灵过渡，且 3D 实时动效正常绘制', testGitGrowth)

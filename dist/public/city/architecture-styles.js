@@ -4,52 +4,33 @@ const glassSections = [
     [[.04, .49, .46], [.30, .49, .46], [.78, .26, .38], [1, .26, .38]],
     [[.045, .29, .43], [.37, .29, .43], [.65, .38, .32], [.94, .37, .32]],
 ];
-function buildGlassVariant(c) {
-    const { W, D, H, detail, cut, tiers, variant, dark, vellum, ink, main, accent, outline, hair, faint, bright, lineWidth } = c;
-    const core = c.lot(.28, .33, .25, .32);
-    c.lift(0, .012, core, core, main, 'shaft');
-    c.lift(.012, variant === 3 ? 1 : .96, core, core, main, 'shaft');
-    c.deck(.96, core);
-    const sections = glassSections[variant].map(([z, rx, ry]) => [z, c.box(1.76 * rx, 1.56 * ry)]);
-    const divisions = c.clamp(Math.floor(tiers / 3), 3, 8);
-    for (let i = 0; i < 3; i++) {
-        const [lo, base] = sections[i], [hi, top] = sections[i + 1];
-        if (lo >= cut)
-            break;
-        const glass = i === 1 ? main : accent;
-        c.lift(lo, hi, base, top, glass, 'glass');
-        const lower = c.ringAt(base, lo), upper = c.ringAt(top, hi);
-        if (!i)
-            c.rim(lower, outline, lineWidth);
-        if (hi < cut) {
-            c.face(upper, c.rgba(c.mix(glass, vellum, dark ? .25 : .58), dark ? .26 : .42), hair, 0, c.floorAt(hi - 1e-9));
-            c.overshootRing(upper, .04, faint, .38);
-        }
-        if (variant === 1)
-            c.braces(lo, hi, base, top, 1);
-        for (let k = 1; k < divisions && lo + (hi - lo) * k / divisions < cut; k++) {
-            c.rim(lower.map((p, j) => c.mix(p, upper[j], k / divisions)), hair, detail ? .46 : .32);
-        }
-        if (detail) {
-            const mullion = c.rgba(c.mix(main, ink, dark ? .25 : .58), .48);
-            const step = detail === 2 ? 1 : 3;
-            for (let j = 0; j < 4; j++) {
-                const k = (j + 1) % 4;
-                for (let m = step; m < 9; m += step) {
-                    c.rule(c.mix(lower[j], lower[k], m / 9), c.mix(upper[j], upper[k], m / 9), mullion, .58);
-                }
-            }
-        }
+function drawGlassSectionTier(c, i, lo, base, hi, top, divisions) {
+    const { detail, cut, variant, dark, vellum, ink, main, accent, outline, hair, faint, lineWidth } = c;
+    const glass = i === 1 ? main : accent;
+    c.lift(lo, hi, base, top, glass, 'glass');
+    const lower = c.ringAt(base, lo), upper = c.ringAt(top, hi);
+    if (!i)
+        c.rim(lower, outline, lineWidth);
+    if (hi < cut) {
+        c.face(upper, c.rgba(c.mix(glass, vellum, dark ? .25 : .58), dark ? .26 : .42), hair, 0, c.floorAt(hi - 1e-9));
+        c.overshootRing(upper, .04, faint, .38);
     }
-    if (variant === 3) {
-        for (let i = 0; i < 3; i++) {
-            const x = i === 1 ? .06 : .45, z = .13 + i * .29, wing = c.lot(x, .18, .48, .56);
-            c.lift(z, z + .15, wing, wing, main, 'stucco');
-            c.deck(z + .15, wing);
-            if (z + .15 < cut)
-                c.rim(c.ringAt(c.lot(x - .012, .17, .5, .56), z + .15), bright, detail ? 1.05 : .56);
-        }
+    if (variant === 1)
+        c.braces(lo, hi, base, top, 1);
+    for (let k = 1; k < divisions && lo + (hi - lo) * k / divisions < cut; k++) {
+        c.rim(lower.map((p, j) => c.mix(p, upper[j], k / divisions)), hair, detail ? .46 : .32);
     }
+    if (!detail)
+        return;
+    const mullion = c.rgba(c.mix(main, ink, dark ? .25 : .58), .48), step = detail === 2 ? 1 : 3;
+    for (let j = 0; j < 4; j++) {
+        const k = (j + 1) % 4;
+        for (let m = step; m < 9; m += step)
+            c.rule(c.mix(lower[j], lower[k], m / 9), c.mix(upper[j], upper[k], m / 9), mullion, .58);
+    }
+}
+function drawGlassConduits(c) {
+    const { W, D, H, detail, cut, variant, main, accent, hair } = c;
     const conduits = [main, accent, accent, [207, 163, 84], [194, 109, 104], main];
     for (let k = 0; k < 6; k++) {
         const x = .25 + .087 * k;
@@ -60,12 +41,36 @@ function buildGlassVariant(c) {
         const a = [W * (x + .05 - .5), D * .358], ptC = [W * (x - .5), D * .42], color = conduits[k];
         c.panel(a, ptC, lo, hi, c.rgba(color, .4));
         c.rule([...ptC, lo * H], [...ptC, hi * H], c.rgba(color, .68), detail ? .68 : .42);
-        if (detail) {
-            c.rule([...a, lo * H], [...a, hi * H], hair, .42);
-            for (const t of [lo, hi])
-                c.rule([...a, t * H], [...ptC, t * H], hair, .42);
-        }
+        if (!detail)
+            continue;
+        c.rule([...a, lo * H], [...a, hi * H], hair, .42);
+        for (const t of [lo, hi])
+            c.rule([...a, t * H], [...ptC, t * H], hair, .42);
     }
+}
+function buildGlassVariant(c) {
+    const { detail, cut, tiers, variant, main, bright } = c;
+    const core = c.lot(.28, .33, .25, .32);
+    c.lift(0, .012, core, core, main, 'shaft');
+    c.lift(.012, variant === 3 ? 1 : .96, core, core, main, 'shaft');
+    c.deck(.96, core);
+    const sections = glassSections[variant].map(([z, rx, ry]) => [z, c.box(1.76 * rx, 1.56 * ry)]);
+    const divisions = c.clamp(Math.floor(tiers / 3), 3, 8);
+    for (let i = 0; i < 3; i++) {
+        const [lo, base] = sections[i], [hi, top] = sections[i + 1];
+        if (lo >= cut)
+            break;
+        drawGlassSectionTier(c, i, lo, base, hi, top, divisions);
+    }
+    if (variant === 3)
+        for (let i = 0; i < 3; i++) {
+            const x = i === 1 ? .06 : .45, z = .13 + i * .29, wing = c.lot(x, .18, .48, .56);
+            c.lift(z, z + .15, wing, wing, main, 'stucco');
+            c.deck(z + .15, wing);
+            if (z + .15 < cut)
+                c.rim(c.ringAt(c.lot(x - .012, .17, .5, .56), z + .15), bright, detail ? 1.05 : .56);
+        }
+    drawGlassConduits(c);
 }
 function buildGlass(c) {
     if (c.variant)
@@ -101,55 +106,63 @@ function buildGlass(c) {
             c.rim(c.ringAt(base, t), bright, .82);
     }
 }
+function drawBauhausMarks(c, ring, z) {
+    if (c.detail !== 2 || z > c.cut)
+        return;
+    for (const [x, y] of ring) {
+        c.rule([x - .012 * c.W, y, z * c.H], [x + .012 * c.W, y, z * c.H], c.hair, .46);
+        c.rule([x, y - .012 * c.D, z * c.H], [x, y + .012 * c.D, z * c.H], c.hair, .46);
+    }
+}
+function drawBauhausWindowRibbon(c, start, right, sill, head, black) {
+    const { H, detail, dark } = c;
+    for (const h of [sill, head]) {
+        c.rule([...start, h], [...right, h], black, detail ? .80 : .44);
+        if (detail === 2)
+            c.rule([...start, h + (h === sill ? -.0025 : .0025) * H], [...right, h + (h === sill ? -.0025 : .0025) * H], black, .54);
+    }
+    const mullion = dark ? 'rgba(228,237,247,.48)' : 'rgba(33,31,28,.52)';
+    for (let k = 0; k <= 9; k += detail ? 1 : 3) {
+        const p = c.mix(start, right, k / 9);
+        c.rule([...p, sill], [...p, head], mullion, detail ? .54 : .40);
+    }
+}
+function drawBauhausCantilever(c, i, plaster, side, black) {
+    const { D, H, detail, cut, dark, outline, faint } = c;
+    const x = i === 1 ? .02 : .18, z = .11 + .285 * i;
+    if (z >= cut)
+        return;
+    const block = c.lot(x, .10, .75, .52), left = block[3], right = block[2];
+    c.lift(z, z + .165, block, block, plaster, 'stucco');
+    c.deck(z + .165, block, plaster);
+    if (z + .165 < cut) {
+        const topRing = c.ringAt(block, z + .165);
+        c.rim(topRing, outline, detail ? .96 : .62);
+        c.overshootRing(topRing, .035, faint, .38);
+    }
+    if (z + .145 < cut)
+        c.rim(c.ringAt(block, z + .145), dark ? 'rgba(228,237,247,.52)' : 'rgba(33,31,28,.58)', .56);
+    drawBauhausMarks(c, block, z + .165);
+    const clad = ([px, py]) => [px, py + .001 * D];
+    c.panel(clad(c.mix(left, right, .23 / .75)), clad(left), z, z + .165, c.rgba(side[i], .35));
+    const start = c.mix(left, right, .26 / .75), sill = (z + .042) * H, head = (z + .126) * H;
+    c.panel(clad(right), clad(start), z + .042, z + .126, c.rgba(side[2], .38));
+    drawBauhausWindowRibbon(c, start, right, sill, head, black);
+}
 function buildBauhaus(c) {
-    const { W, D, H, detail, cut, dark, vellum, main, outline, hair, faint } = c;
+    const { W, D, H, detail, dark, vellum, main } = c;
     const core = c.lot(.16, .22, .38, .56), annex = c.lot(.50, .43, .33, .42);
     const plaster = c.mix(vellum, main, dark ? .32 : .24);
     const black = dark ? 'rgba(228,237,247,.84)' : 'rgba(33,31,28,.86)';
     const side = dark ? [[207, 136, 150], [222, 192, 116], [110, 151, 191]] : [[194, 109, 104], [207, 163, 84], [91, 126, 166]];
-    const marks = (ring, z) => {
-        if (detail !== 2 || z > cut)
-            return;
-        for (const [x, y] of ring) {
-            c.rule([x - .012 * W, y, z * H], [x + .012 * W, y, z * H], hair, .46);
-            c.rule([x, y - .012 * D, z * H], [x, y + .012 * D, z * H], hair, .46);
-        }
-    };
     c.lift(0, .02, core, core, plaster, 'shaft');
     c.lift(.02, 1, core, core, plaster, 'stucco');
     c.lift(.02, .71, annex, annex, side[2], 'stucco');
     c.deck(.71, annex, side[2]);
-    marks(core, 1);
-    marks(annex, .71);
-    for (let i = 0; i < 3; i++) {
-        const x = i === 1 ? .02 : .18, z = .11 + .285 * i;
-        if (z >= cut)
-            break;
-        const block = c.lot(x, .10, .75, .52), left = block[3], right = block[2];
-        c.lift(z, z + .165, block, block, plaster, 'stucco');
-        c.deck(z + .165, block, plaster);
-        if (z + .165 < cut) {
-            const topRing = c.ringAt(block, z + .165);
-            c.rim(topRing, outline, detail ? .96 : .62);
-            c.overshootRing(topRing, .035, faint, .38);
-        }
-        if (z + .145 < cut)
-            c.rim(c.ringAt(block, z + .145), dark ? 'rgba(228,237,247,.52)' : 'rgba(33,31,28,.58)', .56);
-        marks(block, z + .165);
-        const clad = ([px, py]) => [px, py + .001 * D];
-        c.panel(clad(c.mix(left, right, .23 / .75)), clad(left), z, z + .165, c.rgba(side[i], .35));
-        const start = c.mix(left, right, .26 / .75), sill = (z + .042) * H, head = (z + .126) * H;
-        c.panel(clad(right), clad(start), z + .042, z + .126, c.rgba(side[2], .38));
-        for (const h of [sill, head]) {
-            c.rule([...start, h], [...right, h], black, detail ? .80 : .44);
-            if (detail === 2)
-                c.rule([...start, h + (h === sill ? -.0025 : .0025) * H], [...right, h + (h === sill ? -.0025 : .0025) * H], black, .54);
-        }
-        for (let k = 0; k <= 9; k += detail ? 1 : 3) {
-            const p = c.mix(start, right, k / 9);
-            c.rule([...p, sill], [...p, head], dark ? 'rgba(228,237,247,.48)' : 'rgba(33,31,28,.52)', detail ? .54 : .40);
-        }
-    }
+    drawBauhausMarks(c, core, 1);
+    drawBauhausMarks(c, annex, .71);
+    for (let i = 0; i < 3; i++)
+        drawBauhausCantilever(c, i, plaster, side, black);
     for (const x of [.21, .44, .68, .86])
         c.rule([W * (x - .5), D * .36, H * .015], [W * (x - .5), D * .36, H * .11], black, detail ? 1.02 : .66);
     if (detail === 2)
@@ -181,8 +194,20 @@ function buildCyber(c) {
                 c.rim(c.ringAt(plinth, z), bright, .72);
     }
 }
+function drawDecoTierDetails(c, i, r, lo, z) {
+    const { detail, cut, hair, faint, bright } = c;
+    const a = c.ringAt(r, lo), top = c.ringAt(r, z);
+    for (let j = 0; j < 4; j++) {
+        if (i <= 1)
+            c.doubleColumn(r[j][0] * .96, r[j][1] * .96, lo, z, .016);
+        for (let k = 1; k < 6; k++)
+            c.rule(c.mix(a[j], a[(j + 1) % 4], k / 6), c.mix(top[j], top[(j + 1) % 4], k / 6), k === 3 ? bright : hair, k === 3 ? .85 : .55);
+    }
+    if (detail === 2 && i === 1 && z < cut)
+        c.overshootRing(top, .04, faint, .38);
+}
 function buildDeco(c) {
-    const { detail, cut, main, accent, hair, faint, bright } = c;
+    const { detail, main, accent } = c;
     const starts = [0, .17, .53, .64, .72, .79, .935, 1], widths = [.9, .64, .51, .4, .28, .13, .035];
     for (let i = 0; i < widths.length; i++) {
         const r = c.box(widths[i]), z = starts[i + 1];
@@ -192,18 +217,8 @@ function buildDeco(c) {
             c.lift(starts[i], z, r, r, i >= 4 ? accent : main, 'band');
             c.deck(z, r, accent);
         }
-        if (detail && i <= 4) {
-            const a = c.ringAt(r, starts[i]), top = c.ringAt(r, z);
-            for (let j = 0; j < 4; j++) {
-                if (i <= 1)
-                    c.doubleColumn(r[j][0] * .96, r[j][1] * .96, starts[i], z, .016);
-                for (let k = 1; k < 6; k++) {
-                    c.rule(c.mix(a[j], a[(j + 1) % 4], k / 6), c.mix(top[j], top[(j + 1) % 4], k / 6), k === 3 ? bright : hair, k === 3 ? .85 : .55);
-                }
-            }
-            if (detail === 2 && i === 1 && z < cut)
-                c.overshootRing(top, .04, faint, .38);
-        }
+        if (detail && i <= 4)
+            drawDecoTierDetails(c, i, r, starts[i], z);
     }
 }
 function buildMeru(c) {
@@ -232,33 +247,35 @@ function buildMeru(c) {
     c.sunlitFrustum(.84, .94, c.circle(.37, 8, Math.PI / 8), c.circle(.17, 8, Math.PI / 8), main);
     c.lift(.94, 1, c.box(.12), c.box(.016), accent, 'band');
 }
+function drawPagodaEaveDetail(c, i, core, edge, peak, z, lintel, eave, nextZ, step) {
+    const { H, outline, hair } = c;
+    if (i === 0)
+        for (const [cx, cy] of core)
+            c.doubleColumn(cx, cy, z, lintel, .014);
+    const a = c.ringAt(edge, eave), top = c.ringAt(peak, nextZ);
+    for (let j = 0; j < 4; j++) {
+        const k = (j + 1) % 4;
+        for (const u of [.25, .5, .75])
+            c.rule(c.mix(a[j], a[k], u), c.mix(top[j], top[k], u), hair, .44);
+        for (const t of [.13, .87])
+            c.rule(c.mix(a[j], a[k], t), [...(t < .5 ? edge[j] : edge[k]), (eave + .11 * step) * H], outline, .68);
+    }
+}
 function buildPagoda(c) {
-    const { H, detail, cut, tiers, main, accent, outline, hair } = c;
+    const { detail, cut, tiers, main, accent } = c;
     const count = c.clamp(Math.ceil(tiers / 3), 2, 5), plinth = .062;
     c.lift(0, plinth, c.box(.86), c.box(.86), main, 'band');
     c.deck(plinth, c.box(.86));
-    const step = (.94 - plinth) / count;
-    const boundary = (i) => i === count ? .94 : plinth + step * i;
+    const step = (.94 - plinth) / count, boundary = (i) => i === count ? .94 : plinth + step * i;
     for (let i = 0; i < count; i++) {
-        const z = boundary(i), width = .98 - i / count * .49;
+        const z = boundary(i), nextZ = boundary(i + 1), width = .98 - i / count * .49;
         const lintel = z + step * .56, eave = z + step * .64;
         const core = c.box(width * .62), edge = c.box(width), peak = c.box(width * (i === count - 1 ? .13 : .45));
         c.lift(z, lintel, core, core, main);
         c.lift(lintel, eave, c.box(width * .75), edge, accent, 'band');
-        c.lift(eave, boundary(i + 1), edge, peak, accent, 'roof');
-        if (detail && eave < cut) {
-            if (i === 0)
-                for (const [cx, cy] of core)
-                    c.doubleColumn(cx, cy, z, lintel, .014);
-            const a = c.ringAt(edge, eave), top = c.ringAt(peak, boundary(i + 1));
-            for (let j = 0; j < 4; j++) {
-                const k = (j + 1) % 4;
-                for (const u of [.25, .5, .75])
-                    c.rule(c.mix(a[j], a[k], u), c.mix(top[j], top[k], u), hair, .44);
-                for (const t of [.13, .87])
-                    c.rule(c.mix(a[j], a[k], t), [...(t < .5 ? edge[j] : edge[k]), (eave + .11 * step) * H], outline, .68);
-            }
-        }
+        c.lift(eave, nextZ, edge, peak, accent, 'roof');
+        if (detail && eave < cut)
+            drawPagodaEaveDetail(c, i, core, edge, peak, z, lintel, eave, nextZ, step);
     }
     c.lift(.94, 1, c.box(.065), c.box(.008), main, 'band');
 }
@@ -285,8 +302,20 @@ function buildSukiya(c) {
     }
     c.stairFlight(0, D * .36, .34, .135, .03, .12, 4, 'y');
 }
+function drawHelixBand(c, a, top, mesh, diag) {
+    const { detail, hair } = c;
+    const wMesh = detail ? .76 : .44, wDiag = detail ? .48 : .30;
+    for (let j = 0; j < 4; j++) {
+        const k = (j + 1) % 4;
+        c.rule(a[j], top[j], mesh, wMesh);
+        c.rule(a[j], top[k], diag, wDiag);
+        if (detail === 2)
+            for (let m = 1; m < 4; m++)
+                c.rule(c.mix(a[j], a[k], m / 4), c.mix(top[j], top[k], (m - 1) / 4), hair, .36);
+    }
+}
 function buildHelix(c) {
-    const { detail, cut, tiers, dark, main, accent, hair } = c;
+    const { detail, cut, tiers, dark, main, accent } = c;
     const count = c.clamp(tiers, 3, 14) + 6;
     const ring = (t) => c.circle(.82 + .118 * Math.cos(2 * Math.PI * t), 4, 2.42 * t);
     const mesh = dark ? 'rgba(94,200,170,.48)' : 'rgba(42,118,96,.48)';
@@ -299,14 +328,7 @@ function buildHelix(c) {
         c.lift(lo, hi, last, next, main, 'lattice');
         if (detail || i % 2 === 1)
             c.rim(a, mesh, detail ? .52 : .34);
-        for (let j = 0; j < 4; j++) {
-            const k = (j + 1) % 4;
-            c.rule(a[j], top[j], mesh, detail ? .76 : .44);
-            c.rule(a[j], top[k], diag, detail ? .48 : .30);
-            if (detail === 2)
-                for (let m = 1; m < 4; m++)
-                    c.rule(c.mix(a[j], a[k], m / 4), c.mix(top[j], top[k], (m - 1) / 4), hair, .36);
-        }
+        drawHelixBand(c, a, top, mesh, diag);
         last = next;
         lo = hi;
     }
@@ -314,9 +336,7 @@ function buildHelix(c) {
     if (cut >= .98)
         c.rim(c.ringAt(last, .98), mesh, detail ? .82 : .52);
 }
-function buildRotunda(c) {
-    const { H, detail, cut, main, accent, outline, hair } = c;
-    const sides = [12, 16, 24][detail], steps = [3, 5, 6][detail];
+function buildRotundaProfile(detail, steps) {
     const profile = detail
         ? [[0, .47], [.055, .44], [.09, .42], [.49, .42], [.53, .46], [.57, .42], [.64, .39]]
         : [[0, .47], [.09, .42], [.53, .46], [.64, .39]];
@@ -325,16 +345,10 @@ function buildRotunda(c) {
         profile.push([.64 + .31 * Math.sin(a), Math.max(.075, .39 * Math.cos(a))]);
     }
     profile.push([1, .075]);
-    for (let i = 1; i < profile.length; i++) {
-        const [lo, r] = profile[i - 1], [hi, s] = profile[i];
-        c.lift(lo, hi, c.circle(r * 2, sides), c.circle(s * 2, sides), lo < .53 ? main : accent, 'rotunda');
-        if (hi < cut && (hi === .53 || hi === .64 || hi === .95 || (detail && (hi === .09 || i >= profile.length - 3)))) {
-            c.rim(c.ringAt(c.circle(s * 2, sides), hi), hi === .53 ? outline : hair, hi === .53 ? .74 : .46);
-        }
-    }
-    for (const p of c.circle(.79, detail ? 16 : 8))
-        c.rule([...p, .08 * H], [...p, .53 * H], outline, detail ? .86 : .48);
-    const ribs = detail === 2 ? 12 : 8;
+    return profile;
+}
+function drawRotundaRibs(c, steps) {
+    const { H, detail, hair } = c, ribs = detail === 2 ? 12 : 8;
     const ribPts = Array.from({ length: steps + 1 }, (_, i) => {
         const a = Math.PI * .5 * i / steps, z = (.64 + .31 * Math.sin(a)) * H;
         return c.circle(Math.max(.075, .39 * Math.cos(a)) * 2, ribs).map(([x, y]) => [x, y, z]);
@@ -342,6 +356,21 @@ function buildRotunda(c) {
     for (let k = 0; k < ribs; k++)
         for (let i = 0; i < steps; i++)
             c.rule(ribPts[i][k], ribPts[i + 1][k], hair, detail ? .52 : .36);
+}
+function buildRotunda(c) {
+    const { H, detail, cut, main, accent, outline, hair } = c;
+    const sides = [12, 16, 24][detail], steps = [3, 5, 6][detail];
+    const profile = buildRotundaProfile(detail, steps);
+    for (let i = 1; i < profile.length; i++) {
+        const [lo, r] = profile[i - 1], [hi, s] = profile[i];
+        c.lift(lo, hi, c.circle(r * 2, sides), c.circle(s * 2, sides), lo < .53 ? main : accent, 'rotunda');
+        const keyRim = hi === .53 || hi === .64 || hi === .95 || (detail > 0 && (hi === .09 || i >= profile.length - 3));
+        if (hi < cut && keyRim)
+            c.rim(c.ringAt(c.circle(s * 2, sides), hi), hi === .53 ? outline : hair, hi === .53 ? .74 : .46);
+    }
+    for (const p of c.circle(.79, detail ? 16 : 8))
+        c.rule([...p, .08 * H], [...p, .53 * H], outline, detail ? .86 : .48);
+    drawRotundaRibs(c, steps);
     if (cut > .02)
         c.rim(c.ringAt(c.circle(.94, sides), 0), outline, detail ? .68 : .44);
     if (cut >= .95)

@@ -170,93 +170,89 @@ function parseAgyRecord(obj: any, repoRoot: string): NormalizedActivity[] {
   return events
 }
 
+function consumeTrackedLine(
+  state: TrackedFile,
+  line: string,
+  root: string,
+  emit: (event: NormalizedActivity & { agent?: string }) => void
+) {
+  if (!line.trim() || line.length > MAX_READ_CHUNK) return
+  let obj: any
+  try { obj = JSON.parse(line) } catch { return }
+  const cwd = obj?.cwd ?? obj?.payload?.cwd
+  if (!state.cwd && typeof cwd === 'string' && cwd) {
+    state.cwd = cwd; state.cwdChecked = true; state.matchesRepo = isRelatedDir(cwd, root)
+  }
+  const events = state.source === 'codex'
+    ? parseCodexRecord(obj, root, state.cwd, state.parser)
+    : state.source === 'agy'
+      ? parseAgyRecord(obj, root)
+      : state.parser(state.cwd && !obj.cwd ? { ...obj, cwd: state.cwd } : obj)
+  for (const evt of events) {
+    if (evt.path === '.' && state.cwdChecked && !state.matchesRepo) continue
+    emit({ ...evt, agent: state.agentId })
+  }
+}
+
+function readTrackedAppended(
+  filePath: string,
+  state: TrackedFile,
+  tracked: Map<string, TrackedFile>,
+  root: string,
+  emit: (event: NormalizedActivity & { agent?: string }) => void
+) {
+  let size: number
+  try { size = statSync(filePath).size } catch { tracked.delete(filePath); return }
+  if (size < state.offset) state.offset = 0
+  if (size === state.offset) return
+  let fd: number | undefined
+  try {
+    fd = openSync(filePath, 'r')
+    while (state.offset < size) {
+      const toRead = Math.min(MAX_READ_CHUNK, size - state.offset)
+      const buf = Buffer.alloc(toRead)
+      const n = readSync(fd, buf, 0, toRead, state.offset)
+      if (n <= 0) break
+      state.offset += n
+      const lines = (state.remainder + buf.subarray(0, n).toString('utf8')).split('\n')
+      state.remainder = lines.pop() ?? ''
+      for (const line of lines) consumeTrackedLine(state, line, root, emit)
+    }
+  } catch { /* 忽略并发轮转 */ } finally {
+    if (fd !== undefined) try { closeSync(fd) } catch {}
+  }
+}
+
 export function createSessionWatcher(
   repoRoot: string,
   emit: (event: NormalizedActivity & { agent?: string }) => void,
   options: SessionWatcherOptions = {}
 ) {
-  const root = realpathSync(repoRoot)
-  const home = homedir()
+  const root = realpathSync(repoRoot), home = homedir()
   const codexDir = options.codexDir ?? join(home, '.codex', 'sessions')
   const claudeDir = options.claudeDir ?? join(home, '.claude', 'projects')
   const agyDir = options.agyDir ?? join(home, '.gemini', 'antigravity-cli', 'brain')
   const pollMs = options.pollMs ?? 800
   const recentWindowMs = options.recentWindowMs ?? 6 * 60 * 60 * 1000
   const fromStart = !!options.fromStart
-
   const tracked = new Map<string, TrackedFile>()
   let stopped = false
-
-  function consumeLine(state: TrackedFile, line: string) {
-    if (!line.trim() || line.length > MAX_READ_CHUNK) return
-    let obj: any
-    try { obj = JSON.parse(line) } catch { return }
-    const cwd = obj?.cwd ?? obj?.payload?.cwd
-    if (!state.cwd && typeof cwd === 'string' && cwd) {
-      state.cwd = cwd
-      state.cwdChecked = true
-      state.matchesRepo = isRelatedDir(cwd, root)
-    }
-    // 注意：不再因 session_meta.cwd 不同就整段丢弃会话！
-    // 只要工具调用里携带了指向 repoRoot 内部文件的绝对路径，scopedPath 会精确放行；
-    // 仅对无路径命令（path === '.'）要求会话 cwd 与当前仓库匹配。
-    const events = state.source === 'codex'
-      ? parseCodexRecord(obj, root, state.cwd, state.parser)
-      : state.source === 'agy'
-        ? parseAgyRecord(obj, root)
-        : state.parser(state.cwd && !obj.cwd ? { ...obj, cwd: state.cwd } : obj)
-    for (const evt of events) {
-      if (evt.path === '.' && state.cwdChecked && !state.matchesRepo) continue
-      emit({ ...evt, agent: state.agentId })
-    }
-  }
-
-  function readAppended(filePath: string, state: TrackedFile) {
-    let size: number
-    try { size = statSync(filePath).size } catch { tracked.delete(filePath); return }
-    if (size < state.offset) state.offset = 0
-    if (size === state.offset) return
-    let fd: number | undefined
-    try {
-      fd = openSync(filePath, 'r')
-      while (state.offset < size) {
-        const toRead = Math.min(MAX_READ_CHUNK, size - state.offset)
-        const buf = Buffer.alloc(toRead)
-        const n = readSync(fd, buf, 0, toRead, state.offset)
-        if (n <= 0) break
-        state.offset += n
-        const chunk = state.remainder + buf.subarray(0, n).toString('utf8')
-        const lines = chunk.split('\n')
-        state.remainder = lines.pop() ?? ''
-        for (const line of lines) consumeLine(state, line)
-      }
-    } catch { /* 忽略并发轮转 */ } finally {
-      if (fd !== undefined) try { closeSync(fd) } catch {}
-    }
-  }
 
   function register(filePath: string, source: SourceKind) {
     if (tracked.has(filePath)) return
     let size = 0
     try { size = statSync(filePath).size } catch { return }
     const cwd = source === 'agy' ? undefined : detectSessionCwd(filePath)
-    const cwdChecked = !!cwd
-    const matchesRepo = cwd ? isRelatedDir(cwd, root) : true
     const id = source === 'agy'
       ? basename(dirname(dirname(dirname(filePath)))).slice(0, 8)
       : basename(filePath, '.jsonl').slice(-8)
     const state: TrackedFile = {
-      source,
-      agentId: `${source}:${id}`,
-      offset: fromStart ? 0 : size,
-      remainder: '',
-      cwd,
-      cwdChecked,
-      matchesRepo,
+      source, agentId: `${source}:${id}`, offset: fromStart ? 0 : size, remainder: '',
+      cwd, cwdChecked: !!cwd, matchesRepo: cwd ? isRelatedDir(cwd, root) : true,
       parser: createActivityParser(root),
     }
     tracked.set(filePath, state)
-    if (fromStart) readAppended(filePath, state)
+    if (fromStart) readTrackedAppended(filePath, state, tracked, root, emit)
   }
 
   function poll() {
@@ -265,7 +261,7 @@ export function createSessionWatcher(
     for (const file of listRecentJsonl(codexDir, cutoff)) register(file, 'codex')
     for (const file of listRecentJsonl(claudeDir, cutoff)) register(file, 'claude')
     for (const file of listRecentJsonl(agyDir, cutoff, 3, n => n === 'transcript.jsonl')) register(file, 'agy')
-    for (const [file, state] of tracked) readAppended(file, state)
+    for (const [file, state] of tracked) readTrackedAppended(file, state, tracked, root, emit)
   }
 
   poll()
@@ -275,10 +271,6 @@ export function createSessionWatcher(
   return {
     poll,
     activeSessions: () => [...tracked.values()].filter(s => s.matchesRepo).length,
-    close() {
-      stopped = true
-      clearInterval(timer)
-      tracked.clear()
-    },
+    close() { stopped = true; clearInterval(timer); tracked.clear() },
   }
 }

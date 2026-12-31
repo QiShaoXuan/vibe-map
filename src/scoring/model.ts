@@ -15,7 +15,7 @@ function score(ind: number, inf: number, ceiling = 100): ScoreSummary {
   return { aai: Math.round(aai), ind: Math.round(ind), inf: Math.round(inf), grade }
 }
 
-function components(nodes: Map<string, any>, out: Map<string, Map<string, any> | Set<string>>, incoming: Map<string, Set<string>>) {
+function finishOrder(nodes: Map<string, any>, out: Map<string, Map<string, any> | Set<string>>) {
   const visited = new Set<string>(), order: string[] = []
   for (const start of nodes.keys()) {
     if (visited.has(start)) continue
@@ -28,6 +28,11 @@ function components(nodes: Map<string, any>, out: Map<string, Map<string, any> |
       else if (!visited.has(value)) { visited.add(value); stack.push([value, out.get(value)!.keys()]) }
     }
   }
+  return { visited, order }
+}
+
+function components(nodes: Map<string, any>, out: Map<string, Map<string, any> | Set<string>>, incoming: Map<string, Set<string>>) {
+  const { visited, order } = finishOrder(nodes, out)
   let cycles = 0
   const crossDistrict = new Set<string[]>(), groups: string[][] = []
   while (order.length) {
@@ -268,13 +273,7 @@ function appendModuleIssues(issues: string[], p: {
   if (p.drift >= 0.25) issues.push('主序列偏离 · 抽象度与依赖方向失衡')
 }
 
-function evaluate(
-  b: any, cross: boolean, nodes: Map<string, any>, out: Map<string, ModuleLink>, incoming: Set<string>,
-  hidden: { count: number; strength: number }, localEdges: FileEdge[], heat: number
-) {
-  const { files, cycle, churn, issues } = b
-  const fanOut = out.size, fanIn = incoming.size
-  Object.assign(b, { fanOut, fanIn, heat })
+function summarizeFiles(files: ClassifiedFile[]) {
   const languages = new Map<string, number>()
   let mutable = 0, abstracts = 0, declarations = 0
   for (const f of files) {
@@ -284,7 +283,19 @@ function evaluate(
     const lang = f.language || 'Unknown'
     languages.set(lang, (languages.get(lang) || 0) + Math.max(1, f.loc))
   }
-  b.language ??= [...languages].sort((a, c) => c[1] - a[1])[0][0]
+  const primaryLang = [...languages].sort((a, c) => c[1] - a[1])[0][0]
+  return { mutable, abstracts, declarations, primaryLang }
+}
+
+function evaluate(
+  b: any, cross: boolean, nodes: Map<string, any>, out: Map<string, ModuleLink>, incoming: Set<string>,
+  hidden: { count: number; strength: number }, localEdges: FileEdge[], heat: number
+) {
+  const { files, cycle, churn, issues } = b
+  const fanOut = out.size, fanIn = incoming.size
+  Object.assign(b, { fanOut, fanIn, heat })
+  const { mutable, abstracts, declarations, primaryLang } = summarizeFiles(files)
+  b.language ??= primaryLang
   const { local, fracture } = internal(files, localEdges)
   const { weights, total, stateRatio, dispersion } = coupling(out)
   const { inf, tail, size, cohesion, hotspot, max, p95 } = information(files, dispersion, fracture, heat)

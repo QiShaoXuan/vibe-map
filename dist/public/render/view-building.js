@@ -1,11 +1,6 @@
 // 单栋建筑正交相对投影缓存、紧凑位图精灵绘制与 GPU 渲染路径。
 import { building, family } from "../city/architecture.js";
-export function buildBuildingProj(rt, b, active, cut, detail) {
-    const projKey = [b.key, rt.s.toFixed(4), rt.angle.toFixed(4), rt.tilt.toFixed(4)].join('|');
-    if (b.proj && b.proj.key === projKey)
-        return b.proj;
-    const kind = family(b.language);
-    const translucent = kind === 'glass' || kind === 'bauhaus' || kind === 'helix' || kind === 'rotunda' || kind === 'dome';
+function projectFaceBuckets(rt, b, active, detail, translucent) {
     const back = [], front = [], lineEntries = [];
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     const projectRel = ([x, y, z = 0]) => {
@@ -25,18 +20,16 @@ export function buildBuildingProj(rt, b, active, cut, detail) {
     for (const face of b.mesh.faces) {
         const ps = face.p.map(projectRel);
         const [[x, y], [u, v], [m, n]] = ps;
-        const cross = (u - x) * (n - y) - (v - y) * (m - x);
         let avg = 0;
         for (let i = 0; i < ps.length; i++)
             avg += ps[i][2];
         avg /= ps.length;
-        if (cross < -.0001) {
+        if ((u - x) * (n - y) - (v - y) * (m - x) < -.0001) {
             if (translucent && (active || detail >= 1))
                 back.push({ face, ps, z: avg });
         }
-        else {
+        else
             front.push({ face, ps, z: avg });
-        }
     }
     for (const line of b.mesh.lines) {
         const ps = line.p.map(projectRel);
@@ -45,11 +38,19 @@ export function buildBuildingProj(rt, b, active, cut, detail) {
             avg += ps[i][2];
         lineEntries.push({ line, ps, z: avg / ps.length });
     }
-    const midZ = (b.h * cut * .5) * rt.sinT;
     back.sort((a, c) => a.z - c.z);
     front.sort((a, c) => a.z - c.z);
     lineEntries.sort((a, c) => a.z - c.z);
-    b.proj = { key: projKey, back, front, lineEntries, midZ, minX, maxX, minY, maxY };
+    return { back, front, lineEntries, minX, maxX, minY, maxY };
+}
+export function buildBuildingProj(rt, b, active, cut, detail) {
+    const projKey = [b.key, rt.s.toFixed(4), rt.angle.toFixed(4), rt.tilt.toFixed(4)].join('|');
+    if (b.proj && b.proj.key === projKey)
+        return b.proj;
+    const kind = family(b.language);
+    const translucent = ['glass', 'bauhaus', 'helix', 'rotunda', 'dome'].includes(kind);
+    const buckets = projectFaceBuckets(rt, b, active, detail, translucent);
+    b.proj = { key: projKey, ...buckets, midZ: (b.h * cut * .5) * rt.sinT };
     return b.proj;
 }
 function drawRelPoly(rt, ps, ox, oy, fill, stroke, width) {
@@ -73,50 +74,48 @@ function drawRelPoly(rt, ps, ox, oy, fill, stroke, width) {
         rt.ctx.stroke();
     }
 }
-export function paintProjectedBuilding(rt, b, proj, ox, oy, active, detail, baseAlpha, hover, recordPick, buildingPicked) {
-    const kind = family(b.language);
-    const faintGlass = kind === 'glass' && !active && b.h < 10 && detail === 2;
-    if (proj.back.length) {
-        if (!rt.svg)
-            rt.ctx.globalAlpha = baseAlpha * (active ? .28 : .18);
-        for (const { face, ps } of proj.back) {
-            if (face.fill && !rt.svg)
-                drawRelPoly(rt, ps, ox, oy, face.fill, null, 0);
-        }
-        if (!rt.svg)
-            rt.ctx.globalAlpha = baseAlpha * (active ? .34 : .22);
-        for (const { line, ps, z } of proj.lineEntries) {
-            if (z < proj.midZ && !rt.svg)
-                drawRelPoly(rt, ps, ox, oy, null, line.stroke, line.width * .75);
-        }
-        if (!rt.svg)
-            rt.ctx.globalAlpha = baseAlpha;
+function paintTranslucentBack(rt, proj, ox, oy, active, baseAlpha) {
+    if (!proj.back.length || rt.svg)
+        return;
+    rt.ctx.globalAlpha = baseAlpha * (active ? .28 : .18);
+    for (const { face, ps } of proj.back)
+        if (face.fill)
+            drawRelPoly(rt, ps, ox, oy, face.fill, null, 0);
+    rt.ctx.globalAlpha = baseAlpha * (active ? .34 : .22);
+    for (const { line, ps, z } of proj.lineEntries)
+        if (z < proj.midZ)
+            drawRelPoly(rt, ps, ox, oy, null, line.stroke, line.width * .75);
+    rt.ctx.globalAlpha = baseAlpha;
+}
+function recordBuildingPicks(rt, b, proj, ox, oy, buildingPicked) {
+    const baseVz = (b.x * rt.sinA + b.y * rt.cosA) * rt.cosT;
+    for (const { face, ps } of proj.front) {
+        buildingPicked.push({ id: b.id, floor: face.floor, ps: ps.map((p) => [p[0] + ox, p[1] + oy, p[2] + baseVz]) });
     }
+}
+export function paintProjectedBuilding(rt, b, proj, ox, oy, active, detail, baseAlpha, hover, recordPick, buildingPicked) {
+    const faintGlass = family(b.language) === 'glass' && !active && b.h < 10 && detail === 2;
+    paintTranslucentBack(rt, proj, ox, oy, active, baseAlpha);
     for (const { face, ps } of proj.front) {
         const hot = hover && hover.id === b.id && hover.floor === face.floor;
         const status = b.files[face.floor]?.status;
         const paint = status === 'A' ? '#67c29995' : status === 'M' ? '#efb45b80' : faintGlass ? '#dfe8eb38' : face.fill;
         drawRelPoly(rt, ps, ox, oy, hot ? '#f6bc81' : paint, face.stroke, face.width);
-        if (recordPick) {
-            const baseVz = (b.x * rt.sinA + b.y * rt.cosA) * rt.cosT;
-            buildingPicked.push({ id: b.id, floor: face.floor, ps: ps.map((p) => [p[0] + ox, p[1] + oy, p[2] + baseVz]) });
-        }
     }
+    if (recordPick)
+        recordBuildingPicks(rt, b, proj, ox, oy, buildingPicked);
     for (const { line, ps } of proj.lineEntries)
         drawRelPoly(rt, ps, ox, oy, null, line.stroke, line.width);
 }
 function renderStructureGpu(rt, gpu, b, active, detail, hover, recordPick, buildingPicked) {
     const local = ([x, y, z]) => {
-        const wx = x + b.x, wy = y + b.y;
-        const ps = rt.project([wx, wy, z]);
+        const wx = x + b.x, wy = y + b.y, ps = rt.project([wx, wy, z]);
         ps.push(rt.viewDepth([wx, wy, z]));
         return ps;
     };
-    const kind = family(b.language);
-    const faintGlass = kind === 'glass' && !active && b.h < 10 && detail === 2;
+    const kind = family(b.language), faintGlass = kind === 'glass' && !active && b.h < 10 && detail === 2;
     for (const face of b.mesh.faces) {
-        const ps = face.p.map(local);
-        const [[x, y], [u, v], [m, n]] = ps;
+        const ps = face.p.map(local), [[x, y], [u, v], [m, n]] = ps;
         if ((u - x) * (n - y) - (v - y) * (m - x) < -.0001)
             continue;
         const hot = hover && hover.id === b.id && hover.floor === face.floor;
@@ -131,6 +130,29 @@ function renderStructureGpu(rt, gpu, b, active, detail, hover, recordPick, build
     for (const line of b.mesh.lines)
         gpu.stroke(line.p.map(local), line.stroke, line.width);
 }
+function ensureSprite(rt, b, proj, sw, sh, detail, baseAlpha, hover, buildingPicked) {
+    const sprKey = proj.key + '|' + rt.dpr + '|' + baseAlpha.toFixed(2);
+    if (b.sprite && b.sprite.key === sprKey)
+        return b.sprite;
+    const layerObj = b.sprite ? { canvas: b.sprite.canvas, ctx: b.sprite.ctx } : rt.makeLayer();
+    if (!layerObj)
+        return null;
+    rt.prepLayer(layerObj, sw, sh, rt.dpr);
+    const prevCtx = rt.ctx;
+    try {
+        rt.ctx = layerObj.ctx;
+        rt.resetDash();
+        rt.ctx.globalAlpha = baseAlpha;
+        paintProjectedBuilding(rt, b, proj, -proj.minX + 3, -proj.minY + 3, false, detail, baseAlpha, hover, false, buildingPicked);
+        rt.ctx.globalAlpha = 1;
+    }
+    finally {
+        rt.ctx = prevCtx;
+        rt.resetDash();
+    }
+    b.sprite = { key: sprKey, canvas: layerObj.canvas, ctx: layerObj.ctx, dx: proj.minX - 3, dy: proj.minY - 3, w: sw, h: sh };
+    return b.sprite;
+}
 export function renderStructure(rt, b, active, baseAlpha, recordPick, opts) {
     const { settings, hover, useGPU, gpu, buildingPicked } = opts;
     const detail = rt.s * b.w < 32 ? 0 : rt.s * b.w < 104 ? 1 : 2;
@@ -143,47 +165,21 @@ export function renderStructure(rt, b, active, baseAlpha, recordPick, opts) {
         b.proj = null;
         b.sprite = null;
     }
-    if (useGPU) {
-        renderStructureGpu(rt, gpu, b, active, detail, hover, recordPick, buildingPicked);
-        return;
-    }
+    if (useGPU)
+        return renderStructureGpu(rt, gpu, b, active, detail, hover, recordPick, buildingPicked);
     const proj = buildBuildingProj(rt, b, active, cut, detail);
     const [ox, oy] = rt.project([b.x, b.y, 0]);
-    const isHovered = !!(hover && hover.id === b.id);
     const sw = Math.ceil(proj.maxX - proj.minX + 6), sh = Math.ceil(proj.maxY - proj.minY + 6);
-    const canSprite = !rt.svg && !active && !isHovered && !b.changed && Number.isFinite(sw) && sw > 1 && sh > 1 && sw * rt.dpr <= 360 && sh * rt.dpr <= 480;
+    const canSprite = !rt.svg && !active && !(hover && hover.id === b.id) && !b.changed && Number.isFinite(sw) && sw > 1 && sh > 1 && sw * rt.dpr <= 360 && sh * rt.dpr <= 480;
     if (canSprite) {
-        const sprKey = proj.key + '|' + rt.dpr + '|' + baseAlpha.toFixed(2);
-        if (!b.sprite || b.sprite.key !== sprKey) {
-            const layerObj = b.sprite ? { canvas: b.sprite.canvas, ctx: b.sprite.ctx } : rt.makeLayer();
-            if (layerObj) {
-                rt.prepLayer(layerObj, sw, sh, rt.dpr);
-                const prevCtx = rt.ctx;
-                try {
-                    rt.ctx = layerObj.ctx;
-                    rt.resetDash();
-                    rt.ctx.globalAlpha = baseAlpha;
-                    paintProjectedBuilding(rt, b, proj, -proj.minX + 3, -proj.minY + 3, false, detail, baseAlpha, hover, false, buildingPicked);
-                    rt.ctx.globalAlpha = 1;
-                }
-                finally {
-                    rt.ctx = prevCtx;
-                    rt.resetDash();
-                }
-                b.sprite = { key: sprKey, canvas: layerObj.canvas, ctx: layerObj.ctx, dx: proj.minX - 3, dy: proj.minY - 3, w: sw, h: sh };
-            }
-        }
-        if (b.sprite) {
+        const spr = ensureSprite(rt, b, proj, sw, sh, detail, baseAlpha, hover, buildingPicked);
+        if (spr) {
             const prevAlpha = rt.ctx.globalAlpha;
             rt.ctx.globalAlpha = 1;
-            rt.ctx.drawImage(b.sprite.canvas, ox + b.sprite.dx, oy + b.sprite.dy, b.sprite.w, b.sprite.h);
+            rt.ctx.drawImage(spr.canvas, ox + spr.dx, oy + spr.dy, spr.w, spr.h);
             rt.ctx.globalAlpha = prevAlpha;
-            if (recordPick) {
-                const baseVz = (b.x * rt.sinA + b.y * rt.cosA) * rt.cosT;
-                for (const { face, ps } of proj.front) {
-                    buildingPicked.push({ id: b.id, floor: face.floor, ps: ps.map((p) => [p[0] + ox, p[1] + oy, p[2] + baseVz]) });
-                }
-            }
+            if (recordPick)
+                recordBuildingPicks(rt, b, proj, ox, oy, buildingPicked);
             return;
         }
     }

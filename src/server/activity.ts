@@ -125,6 +125,19 @@ function handleStreamEvent(event: any, blocks: Map<number, { block: any; text: s
   }
 }
 
+function handleCodexCommand(item: any, cwd: unknown, emit: EmitFn) {
+  const parsed = item.parsed_command ?? item.parsedCommand
+  let structured = false
+  if (Array.isArray(parsed)) {
+    for (const op of parsed) {
+      if (!['read', 'search', 'list_files'].includes(op?.type)) continue
+      structured = true
+      emit({ name: op.type === 'read' ? 'Read' : 'Search', path: op.path, cwd }, item.id)
+    }
+  }
+  if (!structured) emit({ name: 'Command', cwd }, item.id)
+}
+
 function handleCodexItem(event: any, emit: EmitFn) {
   const item = event.item
   if (!item || item.status === 'failed') return
@@ -134,22 +147,40 @@ function handleCodexItem(event: any, emit: EmitFn) {
       if (!change || typeof change.path !== 'string') continue
       emit({ name: ['add', 'create'].includes(change.kind) ? 'Write' : 'Edit', path: change.path, cwd }, item.id)
     }
-  } else if (item.type === 'command_execution') {
-    const parsed = item.parsed_command ?? item.parsedCommand
-    let structured = false
-    if (Array.isArray(parsed)) {
-      for (const op of parsed) {
-        if (!['read', 'search', 'list_files'].includes(op?.type)) continue
-        structured = true
-        emit({ name: op.type === 'read' ? 'Read' : 'Search', path: op.path, cwd }, item.id)
-      }
-    }
-    if (!structured) emit({ name: 'Command', cwd }, item.id)
-  } else if (item.type === 'mcp_tool_call' || item.type === 'dynamic_tool_call') {
-    emit({ name: item.tool ?? item.name, arguments: item.arguments, cwd }, item.id)
-  } else if (item.type === 'collab_tool_call') emit({ name: 'Agent', cwd }, item.id)
+    return
+  }
+  if (item.type === 'command_execution') return handleCodexCommand(item, cwd, emit)
+  if (item.type === 'mcp_tool_call' || item.type === 'dynamic_tool_call') emit({ name: item.tool ?? item.name, arguments: item.arguments, cwd }, item.id)
+  else if (item.type === 'collab_tool_call') emit({ name: 'Agent', cwd }, item.id)
   else if (item.type === 'web_search') emit({ name: 'Search', cwd }, item.id)
   else if (item.type === 'function_call') emit({ ...item, cwd }, item.call_id ?? item.id)
+}
+
+function dispatchActivityEvent(
+  event: any,
+  seen: Map<string, boolean>,
+  blocks: Map<number, { block: any; text: string }>,
+  emit: EmitFn
+) {
+  if (event.type === 'thread.started' || (event.type === 'system' && event.subtype === 'init')) {
+    seen.clear(); blocks.clear(); return
+  }
+  if (event.type === 'assistant') {
+    const content = event.message?.content
+    if (Array.isArray(content)) content.forEach((b: any) => emitClaudeBlock(b, event.cwd, emit))
+    return
+  }
+  if (event.type === 'stream_event') return handleStreamEvent(event, blocks, emit)
+  if (['item.started', 'item.updated', 'item.completed'].includes(event.type)) return handleCodexItem(event, emit)
+  if (event.type === 'tool_use' || event.type === 'server_tool_use') return emitClaudeBlock(event, event.cwd, emit)
+  if (event.type === 'function_call' || event.type === 'response.output_item.done') {
+    const tool = event.item ?? event
+    if (tool.type === 'function_call') emit(tool, tool.call_id ?? tool.id)
+    return
+  }
+  if (event.action !== undefined || event.tool_name || event.method === 'tools/call' || !event.type) {
+    emit(event, event.tool_use_id ?? event.call_id)
+  }
 }
 
 export function createActivityParser(root: string) {
@@ -169,23 +200,7 @@ export function createActivityParser(root: string) {
       }
       events.push(payload)
     }
-    if (event.type === 'thread.started' || (event.type === 'system' && event.subtype === 'init')) {
-      seen.clear(); blocks.clear()
-    } else if (event.type === 'assistant') {
-      const content = event.message?.content
-      if (Array.isArray(content)) content.forEach((b: any) => emitClaudeBlock(b, event.cwd, emit))
-    } else if (event.type === 'stream_event') {
-      handleStreamEvent(event, blocks, emit)
-    } else if (['item.started', 'item.updated', 'item.completed'].includes(event.type)) {
-      handleCodexItem(event, emit)
-    } else if (event.type === 'tool_use' || event.type === 'server_tool_use') {
-      emitClaudeBlock(event, event.cwd, emit)
-    } else if (event.type === 'function_call' || event.type === 'response.output_item.done') {
-      const tool = event.item ?? event
-      if (tool.type === 'function_call') emit(tool, tool.call_id ?? tool.id)
-    } else if (event.action !== undefined || event.tool_name || event.method === 'tools/call' || !event.type) {
-      emit(event, event.tool_use_id ?? event.call_id)
-    }
+    dispatchActivityEvent(event, seen, blocks, emit)
     return events
   }
 }

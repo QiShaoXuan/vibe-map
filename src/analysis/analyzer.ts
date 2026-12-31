@@ -88,55 +88,63 @@ function handleBinaryExpr(c: ScriptCtx, node: any, parent: any): void {
   }
 }
 
-function visitScriptNode(c: ScriptCtx, node: any, depth = 0, parent?: any): void {
+function visitImportOrCall(c: ScriptCtx, node: any): boolean {
   const { k, ast, result } = c
-  const has = (mod: number) => !!node.modifiers?.some((m: any) => m.kind === mod)
-  let nested = depth, outer: number | undefined
   if (node.kind === k.ImportDeclaration) {
     const ic = node.importClause
     addImportSpec(c, node.moduleSpecifier, ic?.isTypeOnly || (!ic?.name && onlyTypes(ic?.namedBindings)), node)
-  } else if (node.kind === k.ImportEqualsDeclaration) {
-    addImportSpec(c, node.moduleReference.expression, node.isTypeOnly, node)
-  } else if (node.kind === k.ExportDeclaration) {
-    addImportSpec(c, node.moduleSpecifier, node.isTypeOnly || onlyTypes(node.exportClause), node)
-  } else if (node.kind === k.ImportType) {
-    addImportSpec(c, node.argument.literal, true, node)
-  } else if (node.kind === k.CallExpression) {
-    if (node.expression.kind === k.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require')) {
-      addImportSpec(c, node.arguments[0], false, node)
-    } else {
-      const callee = node.expression.getText(ast)
-      remember(result, 'calls', callee)
-      if (stateMethods.has(node.expression.name?.text ?? node.expression.text)) { result.leaks++; remember(result, 'writes', callee) }
-    }
-  } else if ([k.ClassDeclaration, k.InterfaceDeclaration, k.TypeAliasDeclaration, k.EnumDeclaration].includes(node.kind)) {
+    return true
+  }
+  if (node.kind === k.ImportEqualsDeclaration) { addImportSpec(c, node.moduleReference.expression, node.isTypeOnly, node); return true }
+  if (node.kind === k.ExportDeclaration) { addImportSpec(c, node.moduleSpecifier, node.isTypeOnly || onlyTypes(node.exportClause), node); return true }
+  if (node.kind === k.ImportType) { addImportSpec(c, node.argument.literal, true, node); return true }
+  if (node.kind !== k.CallExpression) return false
+  if (node.expression.kind === k.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require')) {
+    addImportSpec(c, node.arguments[0], false, node)
+  } else {
+    const callee = node.expression.getText(ast)
+    remember(result, 'calls', callee)
+    if (stateMethods.has(node.expression.name?.text ?? node.expression.text)) { result.leaks++; remember(result, 'writes', callee) }
+  }
+  return true
+}
+
+function visitDeclOrControl(c: ScriptCtx, node: any, depth: number, parent?: any): { nested: number; outer?: number } {
+  const { k, result } = c
+  const has = (mod: number) => !!node.modifiers?.some((m: any) => m.kind === mod)
+  if ([k.ClassDeclaration, k.InterfaceDeclaration, k.TypeAliasDeclaration, k.EnumDeclaration].includes(node.kind)) {
     if (node.kind !== k.EnumDeclaration) remember(result, 'definitions', node.name?.text)
     if (node.kind === k.InterfaceDeclaration || node.kind === k.TypeAliasDeclaration || has(k.AbstractKeyword)) { result.abstracts++; result.declarations++ }
     else if (node.kind === k.ClassDeclaration && has(k.ExportKeyword)) result.declarations++
     result.symbols++
-  } else if (node.kind === k.FunctionExpression || node.kind === k.ArrowFunction) {
-    nested++; result.symbols++
-  } else if ([k.FunctionDeclaration, k.MethodDeclaration, k.Constructor, k.GetAccessor, k.SetAccessor].includes(node.kind)) {
-    if (node.body && !node.asteriskToken) {
-      remember(result, 'definitions', node.name?.text)
-      if (node.kind === k.FunctionDeclaration && has(k.ExportKeyword)) result.declarations++
-      outer = c.cognitive; c.cognitive = 0
-      if (node.kind !== k.GetAccessor && node.kind !== k.SetAccessor) result.symbols++
-    }
-  } else if (node.kind === k.VariableDeclarationList) {
-    if (!(node.flags & ts.NodeFlags.Const)) result.mutable += node.declarations.length
-  } else if (node.kind === k.CaseClause || node.kind === k.DoStatement) {
+    return { nested: depth }
+  }
+  if (node.kind === k.FunctionExpression || node.kind === k.ArrowFunction) { result.symbols++; return { nested: depth + 1 } }
+  if ([k.FunctionDeclaration, k.MethodDeclaration, k.Constructor, k.GetAccessor, k.SetAccessor].includes(node.kind)) {
+    if (!node.body || node.asteriskToken) return { nested: depth }
+    remember(result, 'definitions', node.name?.text)
+    if (node.kind === k.FunctionDeclaration && has(k.ExportKeyword)) result.declarations++
+    const outer = c.cognitive; c.cognitive = 0
+    if (node.kind !== k.GetAccessor && node.kind !== k.SetAccessor) result.symbols++
+    return { nested: depth, outer }
+  }
+  if (node.kind === k.VariableDeclarationList) { if (!(node.flags & ts.NodeFlags.Const)) result.mutable += node.declarations.length; return { nested: depth } }
+  if (node.kind === k.CaseClause || node.kind === k.DoStatement) { result.complexity++; return { nested: depth } }
+  if (node.kind === k.SwitchStatement) { c.cognitive += 1 + depth; return { nested: depth + 1 } }
+  if ([k.IfStatement, k.ForStatement, k.ForInStatement, k.ForOfStatement, k.WhileStatement, k.CatchClause, k.ConditionalExpression].includes(node.kind)) {
     result.complexity++
-  } else if (node.kind === k.SwitchStatement) {
-    c.cognitive += 1 + depth; nested++
-  } else if ([k.IfStatement, k.ForStatement, k.ForInStatement, k.ForOfStatement, k.WhileStatement, k.CatchClause, k.ConditionalExpression].includes(node.kind)) {
-    result.complexity++
+    let nested = depth
     if (parent?.kind === k.IfStatement && parent.elseStatement === node) c.cognitive++
     else { c.cognitive += 1 + depth; nested++ }
     if (node.elseStatement) c.cognitive++
-  } else if (node.kind === k.BinaryExpression) {
-    handleBinaryExpr(c, node, parent)
+    return { nested }
   }
+  if (node.kind === k.BinaryExpression) handleBinaryExpr(c, node, parent)
+  return { nested: depth }
+}
+
+function visitScriptNode(c: ScriptCtx, node: any, depth = 0, parent?: any): void {
+  const { nested, outer } = visitImportOrCall(c, node) ? { nested: depth, outer: undefined } : visitDeclOrControl(c, node, depth, parent)
   ts.forEachChild(node, (child: any) => visitScriptNode(c, child, nested, node))
   if (outer !== undefined) { c.record(c.cognitive, true); c.cognitive = outer }
 }
@@ -173,19 +181,14 @@ function readConfig(file: string, text: string): FileConfig | undefined {
       return { name: data.name, entries }
     }
     const opts = data?.compilerOptions
-    if (opts?.paths && typeof opts.paths === 'object') {
-      return { aliases: opts.paths, base: typeof opts.baseUrl === 'string' ? opts.baseUrl : '.' }
-    }
+    if (opts?.paths && typeof opts.paths === 'object') return { aliases: opts.paths, base: typeof opts.baseUrl === 'string' ? opts.baseUrl : '.' }
   } catch { /* 允许编辑中的不完整配置 */ }
 }
 
 export function analyze(file: string, text: string, budget?: BudgetState): FileAnalysis {
   const language = languageOf(file) || 'Text'
   const loc = sourceLines(text.split(/\r?\n/), language)
-  const metrics = {
-    complexity: loc ? 1 : 0, symbols: 0, mutable: 0, cognitive: 0,
-    cognitivePeak: 0, cognitiveTotal: 0, abstracts: 0, declarations: 0, leaks: 0,
-  }
+  const metrics = { complexity: loc ? 1 : 0, symbols: 0, mutable: 0, cognitive: 0, cognitivePeak: 0, cognitiveTotal: 0, abstracts: 0, declarations: 0, leaks: 0 }
   const result: FileAnalysis = { language, loc, ...metrics, imports: [] }
   if (language === 'JSON') { const config = readConfig(file, text); if (config) result.config = config }
   const decision = selectAstBudget(language, text, budget)
@@ -197,10 +200,7 @@ export function analyze(file: string, text: string, budget?: BudgetState): FileA
   }
   if (ts && structured && jsLanguages.has(language)) {
     try { analyzeScript(file, text, result); return result }
-    catch {
-      for (const key of ['definitions', 'calls', 'writes'] as const) delete result[key]
-      Object.assign(result, metrics, { imports: [] })
-    }
+    catch { for (const key of ['definitions', 'calls', 'writes'] as const) delete result[key]; Object.assign(result, metrics, { imports: [] }) }
   }
   if (decision.allowAst && analyzeWithTreeSitter(language, text, result, remember)) return result
   if (['Python', 'Swift', 'Kotlin', 'Java'].includes(language)) text = identifierSource(text, language)

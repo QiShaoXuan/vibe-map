@@ -22,8 +22,15 @@ function drawTreeAt(rt, p, b, u, v) {
     if (rt.s > 6)
         rt.path([[tx - radius * .55, ty + radius * .15], [tx, ty + radius * .55], [tx + radius * .5, ty - .15 * radius]], null, p.treeStroke, .36);
 }
-function drawLotDetails(rt, p, b, settings) {
-    if (rt.s > 12) {
+function drawCrosswalkStripes(rt, p, b) {
+    for (const sign of [-1, 1]) {
+        const xx = b.x + sign * b.w / 2, yy = b.y + b.d / 2 + .18;
+        for (let k = -2; k <= 2; k++)
+            rt.path([[xx + k * .13, yy], [xx + k * .13, yy + .33]].map(rt.project), null, p.parcelStroke, .5);
+    }
+}
+function drawLotGridAndCrosswalks(rt, p, b) {
+    if (rt.s > 12)
         for (const dir of [0, 1]) {
             const length = dir ? b.d : b.w, other = (dir ? b.w : b.d) / 2 + .45, n = Math.ceil(length / .66);
             for (let i = 0; i <= n; i++) {
@@ -31,7 +38,11 @@ function drawLotDetails(rt, p, b, settings) {
                 rt.path([-other, other].map(v => rt.project(dir ? [b.x + v, b.y + u] : [b.x + u, b.y + v])), null, p.parcelStroke, .38);
             }
         }
-    }
+    if (rt.s > 6)
+        drawCrosswalkStripes(rt, p, b);
+}
+function drawLotDetails(rt, p, b, settings) {
+    drawLotGridAndCrosswalks(rt, p, b);
     const slab = corner(b, -.05 * b.w);
     rt.path(slab.map(([u, v]) => rt.project([u + .11, v + .15])), p.shadow);
     rt.path(slab.map(rt.project), p.slabFill, p.slabStroke, .56);
@@ -43,13 +54,6 @@ function drawLotDetails(rt, p, b, settings) {
     }
     if (rt.s > 11 && b.files.length > 1 && (rt.svg || !settings.ambient))
         drawPersonAt(rt, b.x + .14 * b.w, b.y + b.d / 2 + .38, rt.s);
-    if (rt.s > 6) {
-        for (const sign of [-1, 1]) {
-            const xx = b.x + sign * b.w / 2, yy = b.y + b.d / 2 + .18;
-            for (let k = -2; k <= 2; k++)
-                rt.path([[xx + k * .13, yy], [xx + k * .13, yy + .33]].map(rt.project), null, p.parcelStroke, .5);
-        }
-    }
 }
 function drawDistricts(rt, p, plan, ordered, settings) {
     const secPrefix = plan.districts.length <= 6;
@@ -72,18 +76,18 @@ function drawDistricts(rt, p, plan, ordered, settings) {
             rt.label(tag, x, y + 6, p.muted + (p.dark ? 'dd' : 'cc'), clamp(rt.s * .52, 7.5, 9.8), 650);
     }
 }
-function drawRoadsAndPlazas(rt, p, plan, ambient, settings) {
+function drawRoads(rt, p, plan, ambient) {
     const allRoads = ambient.network.connectors.length ? [...plan.roads, ...ambient.network.connectors] : plan.roads;
     for (const r of allRoads) {
-        const line = [rt.project([r.x1, r.y1]), rt.project([r.x2, r.y2])];
-        const size = rt.s * (r.major ? .95 : .62);
+        const line = [rt.project([r.x1, r.y1]), rt.project([r.x2, r.y2])], size = rt.s * (r.major ? .95 : .62);
         rt.path(line, null, r.major ? p.roadFillMajor : p.roadFillMinor, size);
         rt.path(line, null, p.roadCenter, .5, [.47 * rt.s, .32 * rt.s]);
         const a = Math.atan2(line[1][1] - line[0][1], line[1][0] - line[0][0]);
-        for (const sign of [-1, 1]) {
+        for (const sign of [-1, 1])
             rt.path(line.map(([x, y]) => [x - sign * size * .5 * Math.sin(a), y + sign * size * .5 * Math.cos(a)]), null, p.roadCurb, .36);
-        }
     }
+}
+function drawPlazas(rt, p, plan, settings) {
     for (const pl of plan.plazas || []) {
         const radius = Math.min(pl.w, pl.d) * .43;
         const disk = (r, z) => Array.from({ length: 28 }, (_, i) => rt.project([pl.x + r * Math.cos(i * Math.PI / 14), pl.y + r * Math.sin(i * Math.PI / 14), z]));
@@ -102,7 +106,8 @@ function drawRoadsAndPlazas(rt, p, plan, ambient, settings) {
 export function drawGround(rt, plan, ambient, ordered, active, settings) {
     const p = rt.pal();
     drawDistricts(rt, p, plan, ordered, settings);
-    drawRoadsAndPlazas(rt, p, plan, ambient, settings);
+    drawRoads(rt, p, plan, ambient);
+    drawPlazas(rt, p, plan, settings);
     for (const b of ordered) {
         const [x, y] = rt.project([b.x, b.y]), r = (b.w + b.d) * rt.s;
         if (x + r < 0 || x - r > rt.W || y - r > rt.H || y + r < 0)
@@ -127,15 +132,26 @@ export function drawConduits(rt, network, byId, selected, hover, settings) {
             for (const [x, y, z] of [points[1], points[4]]) {
                 rt.path([[x - .28, y, z], [x, y + .28, z], [x + .28, y, z], [x, y - .28, z]].map(rt.project), null, color, strokeWidth, [], true);
             }
-        if (rt.s > 9 && depthLabels.length < 8) {
-            const mid = rt.project(points[2]);
-            if (mid[0] > 40 && mid[0] < rt.W - 40 && mid[1] > 50 && mid[1] < rt.H - 60 &&
-                !depthLabels.some(([lx, ly]) => Math.hypot(lx - mid[0], ly - mid[1]) < 70)) {
-                depthLabels.push(mid);
-                rt.label(points[1][2].toFixed(1) + 'm', mid[0], mid[1] - 8, p.conduit + 'aa', 8.5, 500, 'center', null);
-            }
+        if (rt.s <= 9 || depthLabels.length >= 8)
+            continue;
+        const mid = rt.project(points[2]);
+        if (mid[0] > 40 && mid[0] < rt.W - 40 && mid[1] > 50 && mid[1] < rt.H - 60 && !depthLabels.some(([lx, ly]) => Math.hypot(lx - mid[0], ly - mid[1]) < 70)) {
+            depthLabels.push(mid);
+            rt.label(points[1][2].toFixed(1) + 'm', mid[0], mid[1] - 8, p.conduit + 'aa', 8.5, 500, 'center', null);
         }
     }
+}
+function drawSelectionCutPlane(rt, b, cut, focusFloor) {
+    const p = rt.pal();
+    const ring = corner(b, -.01 * b.w, ((focusFloor + 1) / b.files.length) * b.h).map(rt.project);
+    const accent = cut < 1 ? '#d26c30' : p.selectWarn;
+    rt.path(ring, accent + '1c', accent + 'd4', .95, cut < 1 ? [] : [3, 2], true);
+    if (cut < 1) {
+        const mid = (a, d) => [(a[0] + d[0]) / 2, (a[1] + d[1]) / 2];
+        rt.path([mid(ring[0], ring[1]), mid(ring[2], ring[3])], null, accent + '88', .5, [2.5, 2.5]);
+        rt.path([mid(ring[1], ring[2]), mid(ring[3], ring[0])], null, accent + '88', .5, [2.5, 2.5]);
+    }
+    rt.badge(`SEC FL.${focusFloor + 1}/${b.files.length} · ${b.files[focusFloor].path.split('/').pop()}`, ring[1][0] + 10, ring[1][1], accent, 650, true);
 }
 export function drawSelection(rt, b, hover, settings) {
     const cut = Math.max(1 / b.files.length, Math.round(settings.cut * b.files.length) / b.files.length);
@@ -150,17 +166,8 @@ export function drawSelection(rt, b, hover, settings) {
     rt.path(top, null, c + 'c0', .95, [3.5, 3], true);
     const cutFloor = cut < 1 ? Math.max(1, Math.round(cut * b.files.length)) - 1 : null;
     const focusFloor = hover && hover.id === b.id && hover.floor != null ? hover.floor : cutFloor;
-    if (focusFloor != null && b.files[focusFloor] && rt.s > 7) {
-        const ring = corner(b, -.01 * b.w, ((focusFloor + 1) / b.files.length) * b.h).map(rt.project);
-        const accent = cut < 1 ? '#d26c30' : p.selectWarn;
-        rt.path(ring, accent + '1c', accent + 'd4', .95, cut < 1 ? [] : [3, 2], true);
-        if (cut < 1) {
-            const mid = (a, d) => [(a[0] + d[0]) / 2, (a[1] + d[1]) / 2];
-            rt.path([mid(ring[0], ring[1]), mid(ring[2], ring[3])], null, accent + '88', .5, [2.5, 2.5]);
-            rt.path([mid(ring[1], ring[2]), mid(ring[3], ring[0])], null, accent + '88', .5, [2.5, 2.5]);
-        }
-        rt.badge(`SEC FL.${focusFloor + 1}/${b.files.length} · ${b.files[focusFloor].path.split('/').pop()}`, ring[1][0] + 10, ring[1][1], accent, 650, true);
-    }
+    if (focusFloor != null && b.files[focusFloor] && rt.s > 7)
+        drawSelectionCutPlane(rt, b, cut, focusFloor);
     if (rt.s > 12)
         for (const [a, d] of [[0, 1], [1, 2]]) {
             const from = top[a], end = top[d];
@@ -213,6 +220,15 @@ function drawCycleArcs(rt, data, towers, byId, key, visible, shown) {
     }
     return incident.size > 0;
 }
+function drawSimpleBridge(rt, bridge, start, control, end, stroke, sparse, temporal) {
+    rt.path([start, control, end], null, stroke + (sparse ? '72' : 'c8'), sparse ? bridge.strokeWidth * .82 : bridge.strokeWidth, temporal ? [5, 4] : [], false, true);
+    if (temporal || len(start, end) <= 24)
+        return;
+    const mid = rt.project(bridge.at(.5)), ahead = rt.project(bridge.at(.55));
+    const d2 = Math.max(.1, len(mid, ahead)), sz = sparse ? 4.2 : 5.2;
+    const dx = (ahead[0] - mid[0]) / d2 * sz, dy = (ahead[1] - mid[1]) / d2 * sz;
+    rt.path([[mid[0] - dx - dy * .58, mid[1] - dy + dx * .58], [mid[0] + dx * .7, mid[1] + dy * .7], [mid[0] - dx + dy * .58, mid[1] - dy - dx * .58]], stroke + (sparse ? 'b8' : 'e0'));
+}
 function drawViaductDeck(rt, bridge, start, control, end, stroke, sparse, isTypeOnly) {
     const { steps, at, strokeWidth: width, halfWidth, normal } = bridge;
     const edgeLine = (side) => Array.from({ length: steps + 1 }, (_, j) => rt.project(at(j / steps, side)));
@@ -232,6 +248,23 @@ function drawViaductDeck(rt, bridge, start, control, end, stroke, sparse, isType
     const head = (along, side) => rt.project([x + r * (-normal[1] * along + normal[0] * side), y + r * (normal[0] * along + normal[1] * side), z]);
     rt.path([head(-.5, -.65), head(1.38, 0), head(-.5, .65)], stroke + (sparse ? '96' : 'd8'));
 }
+function drawSingleConnection(rt, p, edge, i, totalLinks, byId, shown, opts, trails) {
+    const a = byId.get(edge.from), b = byId.get(edge.to);
+    const stroke = opts.temporal ? p.temporal : a.cycle.includes(edge.to) ? p.cycleDeep : opts.mode === 'selected' ? p.copper : p.conduit;
+    const bridge = viaduct(shown(a), shown(b), edge.index ?? i, edge.weight);
+    const [start, control, end] = [bridge.start, bridge.control, bridge.end].map(rt.project);
+    if (len(start, end) < 3)
+        return;
+    const sparse = opts.isOverview || totalLinks > 45;
+    if (!opts.temporal && ((opts.isOverview && i < 14) || (opts.key && i < 24))) {
+        trails.push({ start, end, control, color: (opts.key ? edge.from === opts.key : i % 2) ? p.copper : p.conduit, phase: i * .382 });
+    }
+    const simple = opts.temporal || rt.s * bridge.halfWidth < .7 || (opts.isOverview && rt.s * bridge.halfWidth < 1.35);
+    if (simple)
+        drawSimpleBridge(rt, bridge, start, control, end, stroke, sparse, opts.temporal);
+    else
+        drawViaductDeck(rt, bridge, start, control, end, stroke, sparse, !!edge.edges?.every((e) => e.type));
+}
 export function drawConnections(rt, data, network, towers, byId, selected, hover, settings) {
     const p = rt.pal(), mode = settings.links, trails = [];
     if (mode === 'none')
@@ -242,64 +275,69 @@ export function drawConnections(rt, data, network, towers, byId, selected, hover
     if (key && mode === 'selected' && byId.get(key)?.cycle.length && drawCycleArcs(rt, data, towers, byId, key, visible, shown))
         return trails;
     const links = (temporal ? data.temporal : mode === 'all' ? data.links : network.bridges).filter(visible);
-    for (const [i, edge] of links.slice(0, 500).entries()) {
-        const a = byId.get(edge.from), b = byId.get(edge.to);
-        const stroke = temporal ? p.temporal : a.cycle.includes(edge.to) ? p.cycleDeep : mode === 'selected' ? p.copper : p.conduit;
-        const bridge = viaduct(shown(a), shown(b), edge.index ?? i, edge.weight);
-        const [start, control, end] = [bridge.start, bridge.control, bridge.end].map(rt.project);
-        if (len(start, end) < 3)
-            continue;
-        const sparse = isOverview || links.length > 45;
-        if (!temporal && (isOverview && i < 14 || key && i < 24)) {
-            trails.push({ start, end, control, color: (key ? edge.from === key : i % 2) ? p.copper : p.conduit, phase: i * .382 });
-        }
-        if (temporal || rt.s * bridge.halfWidth < .7 || (isOverview && rt.s * bridge.halfWidth < 1.35)) {
-            rt.path([start, control, end], null, stroke + (sparse ? '72' : 'c8'), sparse ? bridge.strokeWidth * .82 : bridge.strokeWidth, temporal ? [5, 4] : [], false, true);
-            if (!temporal && len(start, end) > 24) {
-                const mid = rt.project(bridge.at(.5)), ahead = rt.project(bridge.at(.55));
-                const d2 = Math.max(.1, len(mid, ahead)), sz = sparse ? 4.2 : 5.2;
-                const dx = (ahead[0] - mid[0]) / d2 * sz, dy = (ahead[1] - mid[1]) / d2 * sz;
-                rt.path([[mid[0] - dx - dy * .58, mid[1] - dy + dx * .58], [mid[0] + dx * .7, mid[1] + dy * .7], [mid[0] - dx + dy * .58, mid[1] - dy - dx * .58]], stroke + (sparse ? 'b8' : 'e0'));
-            }
-            continue;
-        }
-        drawViaductDeck(rt, bridge, start, control, end, stroke, sparse, !!edge.edges?.every((e) => e.type));
-    }
+    const opts = { mode, key, temporal, isOverview };
+    const limit = Math.min(links.length, 500);
+    for (let i = 0; i < limit; i++)
+        drawSingleConnection(rt, p, links[i], i, links.length, byId, shown, opts, trails);
     return trails;
+}
+function drawLeaderCycleHubs(rt, leaders, byId) {
+    const marked = new Set();
+    for (const b of leaders) {
+        if (!b.cycle.length || marked.has(b.cycle))
+            continue;
+        marked.add(b.cycle);
+        const members = b.cycle.map((id) => byId.get(id)).filter(Boolean);
+        if (!members.length)
+            continue;
+        const x = members.reduce((a, t) => a + t.roof[0], 0) / members.length;
+        const y = Math.min(...members.map((t) => t.roof[1])) - 14;
+        if (y > 58)
+            drawCycleHub(rt, x, y, members.length, false);
+    }
+}
+function drawSingleLeader(rt, p, b, i, top, repoName) {
+    const [x, y] = b.roof;
+    const parts = (b.path || b.id).split('/').filter((pt) => !/^(services|packages|apps|src|features|sources|libsrc)$/i.test(pt));
+    const title = (b.name === '.' ? repoName : parts.slice(-2).join('/') || b.name) + (b.split ? ' · ' + b.language : '');
+    const w = Math.min(rt.W * .45, (rt.ctx.measureText ? (rt.ctx.font = '700 10px system-ui', rt.ctx.measureText(title).width) : title.length * 6) * .5 + 5);
+    const u = clamp(x, w + 4, rt.W - w - 4), v = Math.max(64, top - 82) + i * 22;
+    if (v > y - 7)
+        return;
+    rt.path([[x, y], [x, v], [u - w, v], [u + w, v]], null, p.line + 'bb', .58);
+    diamond(rt, x, y, 2.5, p.selectWarn);
+    rt.label(title, u, v - 7, p.ink, 10, 700);
 }
 function drawOverviewLeaders(rt, ordered, byId, settings, repoName) {
     const p = rt.pal();
     const leaders = ordered.filter(b => b.roof[0] > 0 && b.roof[0] < rt.W && b.roof[1] > 58 && b.roof[1] < rt.H)
         .sort((a, b) => b.rank - a.rank || b.h - a.h).slice(0, 3)
         .sort((a, b) => b.cycle.length - a.cycle.length || b.loc - a.loc);
+    if (!leaders.length)
+        return;
     const top = Math.min(...leaders.map(b => b.roof[1]));
-    const marked = new Set();
     if (settings.links !== 'none')
-        for (const b of leaders) {
-            if (!b.cycle.length || marked.has(b.cycle))
-                continue;
-            marked.add(b.cycle);
-            const members = b.cycle.map((id) => byId.get(id)).filter(Boolean);
-            if (!members.length)
-                continue;
-            const x = members.reduce((a, t) => a + t.roof[0], 0) / members.length;
-            const y = Math.min(...members.map((t) => t.roof[1])) - 14;
-            if (y > 58)
-                drawCycleHub(rt, x, y, members.length, false);
-        }
-    leaders.forEach((b, i) => {
-        const [x, y] = b.roof;
-        const parts = (b.path || b.id).split('/').filter((pt) => !/^(services|packages|apps|src|features|sources|libsrc)$/i.test(pt));
-        const name = b.name === '.' ? repoName : parts.slice(-2).join('/') || b.name;
-        const title = name + (b.split ? ' · ' + b.language : '');
-        const w = Math.min(rt.W * .45, (rt.ctx.measureText ? (rt.ctx.font = '700 10px system-ui', rt.ctx.measureText(title).width) : title.length * 6) * .5 + 5);
-        const u = clamp(x, w + 4, rt.W - w - 4), v = Math.max(64, top - 82) + i * 22;
-        if (v > y - 7)
-            return;
-        rt.path([[x, y], [x, v], [u - w, v], [u + w, v]], null, p.line + 'bb', .58);
-        diamond(rt, x, y, 2.5, p.selectWarn);
-        rt.label(title, u, v - 7, p.ink, 10, 700);
-    });
+        drawLeaderCycleHubs(rt, leaders, byId);
+    for (let i = 0; i < leaders.length; i++)
+        drawSingleLeader(rt, p, leaders[i], i, top, repoName);
+}
+function drawCalloutRow(rt, p, b, file, fileIdx, row, geom, active, hover, occupied, collectPicked) {
+    if (row < 0 || row > rt.H)
+        return;
+    const text = file.path.split('/').pop() + ' · ' + file.loc + 'L';
+    const width = (rt.ctx.measureText ? (rt.ctx.font = '500 9.3px system-ui, sans-serif', rt.ctx.measureText(text).width) : text.length * 6.1) + 10;
+    const x0 = geom.right ? geom.anchor - 5 : geom.anchor - width + 5;
+    const occluded = x0 < 0 || x0 + width > rt.W || row < 60 || row > rt.H - 82 || occupied.some(([l, r, y]) => x0 < r + 6 && x0 + width > l - 6 && Math.abs(row - y) < 21);
+    if (!active && occluded)
+        return;
+    occupied.push([x0, x0 + width, row]);
+    const pin = geom.u - geom.dir * 21;
+    rt.path([[geom.center[0] + geom.dir * 24, row + 4], [pin, row]], null, p.muted + '99', .54, [3, 3]);
+    rt.path([[pin, row], [geom.anchor - geom.dir * 5, row]], null, p.line + 'b8', .61);
+    diamond(rt, pin, row, 2.75, p.muted + 'b0');
+    rt.badge(text, geom.anchor, row, hover?.floor === fileIdx && hover.id === b.id ? p.selectWarn : p.ink, 500, geom.right);
+    if (!rt.svg)
+        collectPicked.push({ id: b.id, floor: fileIdx, ps: [[x0, row - 9], [x0 + width, row - 9], [x0 + width, row + 9], [x0, row + 9]], file: file.path });
 }
 function drawBuildingCalloutRows(rt, b, active, hover, settings, occupied, collectPicked) {
     const p = rt.pal(), n = b.files.length;
@@ -309,32 +347,29 @@ function drawBuildingCalloutRows(rt, b, active, hover, settings, occupied, colle
     const ends = corner(b).map(rt.project).sort((a, c) => a[0] - c[0]);
     const right = rt.W - ends[3][0] > 175 || ends[0][0] < 170;
     const [u] = right ? ends[3] : ends[0], dir = right ? 1 : -1, anchor = u + dir * 34;
+    const center = rt.project([b.x, b.y, .45 * b.h * count / n]);
     const rows = fileOrder(b.files.slice(0, count)).slice(0, clamp(Math.ceil(height * count / 80), 1, 6));
+    const geom = { center, u, dir, anchor, right };
     for (let index = 0; index < rows.length; index++) {
         const { file, i } = rows[index];
-        const center = rt.project([b.x, b.y, .45 * b.h * count / n]);
         const row = center[1] + height * count * 1.015 * (index - (rows.length - 1) / 2) / (rows.length + 1) - (index === 0 && rows.length > 1 ? 6 : 0);
-        if (row < 0 || row > rt.H)
-            continue;
-        const text = file.path.split('/').pop() + ' · ' + file.loc + 'L';
-        const width = (rt.ctx.measureText ? (rt.ctx.font = '500 9.3px system-ui, sans-serif', rt.ctx.measureText(text).width) : text.length * 6.1) + 10;
-        const x0 = right ? anchor - 5 : anchor - width + 5;
-        const overlaps = occupied.some(([l, r, y]) => x0 < r + 6 && x0 + width > l - 6 && Math.abs(row - y) < 21);
-        if (!active && (x0 < 0 || x0 + width > rt.W || row < 60 || row > rt.H - 82 || overlaps))
-            continue;
-        occupied.push([x0, x0 + width, row]);
-        const pin = u - dir * 21;
-        rt.path([[center[0] + dir * 24, row + 4], [pin, row]], null, p.muted + '99', .54, [3, 3]);
-        rt.path([[pin, row], [anchor - dir * 5, row]], null, p.line + 'b8', .61);
-        diamond(rt, pin, row, 2.75, p.muted + 'b0');
-        rt.badge(text, anchor, row, hover?.floor === i && hover.id === b.id ? p.selectWarn : p.ink, 500, right);
-        if (!rt.svg)
-            collectPicked.push({ id: b.id, floor: i, ps: [[x0, row - 9], [x0 + width, row - 9], [x0 + width, row + 9], [x0, row + 9]], file: file.path });
+        drawCalloutRow(rt, p, b, file, i, row, geom, active, hover, occupied, collectPicked);
     }
+}
+function drawFocusCallout(rt, b, active, activeHubY, settings, repoName) {
+    const p = rt.pal(), [x, y] = b.roof;
+    const title = (b.name === '.' ? repoName : b.name) + ' · ' + b.score.grade + ' ' + b.score.aai + ' · ' + b.files.length + 'F';
+    const clearance = clamp((b.h / Math.hypot(b.w, b.d) - 1.65) * 18, 0, 26);
+    const anchorY = activeHubY !== null && b === active ? Math.min(y - (b.w + b.d) * rt.s * .139, activeHubY - 24) : y - (b.w + b.d) * rt.s * .139;
+    const top = Math.max(48, Math.min(y - (b.w + b.d) * rt.s * .139 - 27 - clearance, anchorY - 20));
+    const left = clamp(x + 36, 12, Math.max(16, rt.W - title.length * 7 - 16));
+    rt.path([[x, anchorY], [left - 17, top], [left - 5, top]], null, tone(rt, b), .9);
+    rt.badge(title, left, top, tone(rt, b), 750);
+    if (!active && b.cycle.length && settings.links !== 'none')
+        rt.label('CYC ×' + b.cycle.length, left, top - 16, p.cycleDeep, 9, 650, 'left');
 }
 export function drawStaticOverlay(rt, opts) {
     const { data, network, towers, ordered, byId, active, selected, hover, settings, repoName, collectPicked } = opts;
-    const p = rt.pal();
     const hovered = hover && hover.id !== selected && byId.get(hover.id);
     if (hovered)
         drawHoverOutline(rt, hovered);
@@ -343,8 +378,7 @@ export function drawStaticOverlay(rt, opts) {
     const trails = drawConnections(rt, data, network, towers, byId, selected, hover, settings);
     let activeHubY = null;
     if (active && active.cycle.length && settings.links !== 'none') {
-        const [rx, ry] = active.roof;
-        const hubY = ry - (active.w + active.d) * rt.s * .035 - 6;
+        const [rx, ry] = active.roof, hubY = ry - (active.w + active.d) * rt.s * .035 - 6;
         if (hubY > 48) {
             drawCycleHub(rt, rx, hubY, active.cycle.length, true);
             activeHubY = hubY;
@@ -353,18 +387,8 @@ export function drawStaticOverlay(rt, opts) {
     if (settings.names && !active)
         drawOverviewLeaders(rt, ordered, byId, settings, repoName);
     const focusTarget = active || hovered;
-    if (focusTarget) {
-        const b = focusTarget, [x, y] = b.roof;
-        const title = (b.name === '.' ? repoName : b.name) + ' · ' + b.score.grade + ' ' + b.score.aai + ' · ' + b.files.length + 'F';
-        const clearance = clamp((b.h / Math.hypot(b.w, b.d) - 1.65) * 18, 0, 26);
-        const anchorY = activeHubY !== null && b === active ? Math.min(y - (b.w + b.d) * rt.s * .139, activeHubY - 24) : y - (b.w + b.d) * rt.s * .139;
-        const top = Math.max(48, Math.min(y - (b.w + b.d) * rt.s * .139 - 27 - clearance, anchorY - 20));
-        const left = clamp(x + 36, 12, Math.max(16, rt.W - title.length * 7 - 16));
-        rt.path([[x, anchorY], [left - 17, top], [left - 5, top]], null, tone(rt, b), .9);
-        rt.badge(title, left, top, tone(rt, b), 750);
-        if (!active && b.cycle.length && settings.links !== 'none')
-            rt.label('CYC ×' + b.cycle.length, left, top - 16, p.cycleDeep, 9, 650, 'left');
-    }
+    if (focusTarget)
+        drawFocusCallout(rt, focusTarget, active, activeHubY, settings, repoName);
     const occupied = [];
     const candidates = active ? [active] : settings.names
         ? ordered.filter(b => b.h * rt.s > 210 && b.w * rt.s > 60 && b.roof[0] > 0 && b.roof[0] < rt.W && b.roof[1] < rt.H - 100).sort((a, b) => b.h - a.h).slice(0, 4)

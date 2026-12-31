@@ -69,7 +69,7 @@ function verifyAircraftLifecycle(world: ReturnType<typeof createAmbientWorld>) {
   assert.equal(world.aircraft.some(c => c.id === glider.id), false)
 }
 
-test('行人在数百帧模拟中严格沿道路与广场移动，绝不碰撞任何建筑物', () => {
+function testPedCollision() {
   const { plan, towers } = sampleCity()
   const net = buildWalkNetwork(plan, towers)
   assert.ok(net.edges.length > 0, '应从道路生成可行走路网')
@@ -83,9 +83,9 @@ test('行人在数百帧模拟中严格沿道路与广场移动，绝不碰撞�
     return origin && Math.hypot(p.x - origin[0], p.y - origin[1]) > 0.2
   }).length
   assert.ok(movedTotal > 0 || world.pedestrians.length > 0)
-})
+}
 
-test('行人支持无独立事件的平滑渐变淡入与淡出生命周期', () => {
+function testPedFade() {
   const { plan, towers } = sampleCity()
   const world = createAmbientWorld({ seed: 7, maxPedestrians: 6 })
   world.syncCity(plan, towers); world.reset()
@@ -104,9 +104,9 @@ test('行人支持无独立事件的平滑渐变淡入与淡出生命周期', ()
   }
   assert.ok(sawFadeOut)
   assert.equal(world.pedestrians.some(p => p.id === ped.id), false)
-})
+}
 
-test('进度条拖拽触发脉冲位移并暂停补人，新建筑覆盖行人时立即快速渐变淡出而非穿楼', () => {
+function testPedScrub() {
   const { plan, towers } = sampleCity()
   const world = createAmbientWorld({ seed: 99, maxPedestrians: 12 })
   world.syncCity(plan, towers)
@@ -128,9 +128,9 @@ test('进度条拖拽触发脉冲位移并暂停补人，新建筑覆盖行人�
   assert.ok(victim.alpha < 1 && victim.alpha > 0)
   for (let i = 0; i < 5; i++) world.step(0.08)
   assert.equal(world.pedestrians.some(p => p.id === victim.id), false)
-})
+}
 
-test('4 种建筑制图风飞行器定时巡航、高空无碰撞、渐变进出并生成有效 3D 几何与地面投影', () => {
+function testAircraft() {
   const { plan, towers } = sampleCity()
   const maxTowerH = Math.max(...towers.map(t => t.h ?? 0))
   const world = createAmbientWorld({ seed: 123, firstAircraftDelay: 1.5, maxAircraft: 2 })
@@ -141,9 +141,9 @@ test('4 种建筑制图风飞行器定时巡航、高空无碰撞、渐变进出
   for (const kind of AIRCRAFT_KINDS) verifyAircraftKind(world, kind, maxTowerH)
   verifyAircraftLifecycle(world)
   assert.ok(BUILDING_CLEARANCE > 0)
-})
+}
 
-test('飞行器刷新频率较原版 10~22 秒降低三分之一至 15~33 秒', () => {
+function testAircraftFreq() {
   assert.equal(AIRCRAFT_MIN_INTERVAL, 15)
   assert.equal(AIRCRAFT_MAX_INTERVAL, 33)
   const { plan, towers } = sampleCity()
@@ -153,4 +153,10 @@ test('飞行器刷新频率较原版 10~22 秒降低三分之一至 15~33 秒', 
   assert.equal(world.aircraft.length, 1)
   for (let i = 0; i < 140; i++) world.step(0.1)
   assert.ok(world.aircraft.length <= 1)
-})
+}
+
+test('行人在数百帧模拟中严格沿道路与广场移动，绝不碰撞任何建筑物', testPedCollision)
+test('行人支持无独立事件的平滑渐变淡入与淡出生命周期', testPedFade)
+test('进度条拖拽触发脉冲位移并暂停补人，新建筑覆盖行人时立即快速渐变淡出而非穿楼', testPedScrub)
+test('4 种建筑制图风飞行器定时巡航、高空无碰撞、渐变进出并生成有效 3D 几何与地面投影', testAircraft)
+test('飞行器刷新频率较原版 10~22 秒降低三分之一至 15~33 秒', testAircraftFreq)

@@ -8,7 +8,7 @@ function score(ind, inf, ceiling = 100) {
     const grade = aai >= 88 ? 'S' : aai >= 78 ? 'A' : aai >= 62 ? 'B' : aai >= 42 ? 'C' : 'D';
     return { aai: Math.round(aai), ind: Math.round(ind), inf: Math.round(inf), grade };
 }
-function components(nodes, out, incoming) {
+function finishOrder(nodes, out) {
     const visited = new Set(), order = [];
     for (const start of nodes.keys()) {
         if (visited.has(start))
@@ -28,6 +28,10 @@ function components(nodes, out, incoming) {
             }
         }
     }
+    return { visited, order };
+}
+function components(nodes, out, incoming) {
+    const { visited, order } = finishOrder(nodes, out);
     let cycles = 0;
     const crossDistrict = new Set(), groups = [];
     while (order.length) {
@@ -315,10 +319,7 @@ function appendModuleIssues(issues, p) {
     if (p.drift >= 0.25)
         issues.push('主序列偏离 · 抽象度与依赖方向失衡');
 }
-function evaluate(b, cross, nodes, out, incoming, hidden, localEdges, heat) {
-    const { files, cycle, churn, issues } = b;
-    const fanOut = out.size, fanIn = incoming.size;
-    Object.assign(b, { fanOut, fanIn, heat });
+function summarizeFiles(files) {
     const languages = new Map();
     let mutable = 0, abstracts = 0, declarations = 0;
     for (const f of files) {
@@ -328,7 +329,15 @@ function evaluate(b, cross, nodes, out, incoming, hidden, localEdges, heat) {
         const lang = f.language || 'Unknown';
         languages.set(lang, (languages.get(lang) || 0) + Math.max(1, f.loc));
     }
-    b.language ??= [...languages].sort((a, c) => c[1] - a[1])[0][0];
+    const primaryLang = [...languages].sort((a, c) => c[1] - a[1])[0][0];
+    return { mutable, abstracts, declarations, primaryLang };
+}
+function evaluate(b, cross, nodes, out, incoming, hidden, localEdges, heat) {
+    const { files, cycle, churn, issues } = b;
+    const fanOut = out.size, fanIn = incoming.size;
+    Object.assign(b, { fanOut, fanIn, heat });
+    const { mutable, abstracts, declarations, primaryLang } = summarizeFiles(files);
+    b.language ??= primaryLang;
     const { local, fracture } = internal(files, localEdges);
     const { weights, total, stateRatio, dispersion } = coupling(out);
     const { inf, tail, size, cohesion, hotspot, max, p95 } = information(files, dispersion, fracture, heat);
