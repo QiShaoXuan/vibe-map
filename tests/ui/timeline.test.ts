@@ -162,17 +162,27 @@ test('播放从首帧开始，暂停取消未完成请求，最后一帧后自�
 })
 
 test('播放或查看历史时调用 goLive 立即停止进度条并切回实时，且不触发手动暂停跟随',async t=>{
-  const {ui,log,isLive,goLive,tick}=await fixture(t,3)
+  const {ui,log,isLive,goLive,tick,defer}=await fixture(t,3)
   await ui.play.onclick()
   assert.equal(ui.play.icon,'pause')
-  assert.ok(!isLive())
+  assert.ok(!isLive()&&!ui.live.classList.contains('now'))
   const manualBefore=log.manual
-  await goLive()
+  const gate=defer('snapshot?rev=live')
+  const pending=goLive()
+  // 调用 goLive 瞬间即停止播放并将「实时」按钮置绿，无需等待异步快照返回。
   assert.equal(ui.play.icon,'play')
+  assert.ok(ui.live.classList.contains('now'))
+  assert.equal(ui.live['aria-pressed'],'true')
+  gate.resolve({})
+  await pending
   assert.ok(isLive()&&ui.commit.hidden)
   assert.equal(log.manual,manualBefore)
+  // 点击「实时」按钮刷新工作区也不会误触发 manual() 取消跟随 AI。
+  await ui.live.onclick()
+  assert.equal(log.manual,manualBefore)
+  assert.ok(ui.live.classList.contains('now'))
   // 切回实时后不会继续按旧播放定时器推进。
   await tick(1200)
   assert.ok(isLive())
-  assert.deepEqual(log.applied,['live','r0','live'])
+  assert.deepEqual(log.applied,['live','r0','live','live'])
 })

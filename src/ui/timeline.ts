@@ -21,10 +21,11 @@ export function createTimeline({ $, get, manual, map, activity, onChange, onTime
   let version = 0, playing = false, online = false, watching = false
   let playTimer: any, seekTimer: any, waitTimer: any, connected = false
   const isLive = () => cursor === null && shown === null && !playing
+  const targetingLive = () => cursor === null && !playing
 
   function status() {
-    live.classList.toggle('now', isLive() && online && watching)
-    live.setAttribute('aria-pressed', String(isLive()))
+    live.classList.toggle('now', targetingLive() && online && watching)
+    live.setAttribute('aria-pressed', String(targetingLive()))
     live.title = !online ? '服务已断开' : !watching ? '未监听，点击刷新' : '回到工作区并刷新'
   }
   function position() {
@@ -139,7 +140,12 @@ export function createTimeline({ $, get, manual, map, activity, onChange, onTime
   slider.onclick = () => { if (cursor === null && frames.length) return select(frames.length - 1) }
   $('prev').onclick = () => stepHistory(-1)
   $('next').onclick = () => stepHistory(1)
-  live.onclick = () => select(null)
+  live.onclick = () => {
+    const prevIdx = cursor ?? frames.length
+    if (playing) setPlaying(false)
+    if (prevIdx !== frames.length) onTimelineState?.({ scrubDelta: frames.length - prevIdx })
+    return seek(null)
+  }
 
   function disconnect() { online = false; status() }
   function goLive() {

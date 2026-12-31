@@ -10,6 +10,8 @@ body.dark #search{color:#e4edf7}
 body.dark #search::placeholder,body.dark .menu small,body.dark #brand small{color:#8ca4bf}
 body.dark kbd{border-color:rgba(138,184,230,.26)}
 body.dark nav button:hover,body.dark footer button:hover,body.dark .menu button:hover,body.dark #results button:hover,body.dark button.active{background:rgba(74,180,198,.18);color:#66c4c0}
+body.dark #track.active,body.dark #live.now{background:rgba(36,196,128,.18);color:#4ee3a1}
+body.dark #live.now span{background:#34d399;box-shadow:0 0 0 2px rgba(52,211,153,.28)}
 body.dark #track.paused{color:#ebc264;background:rgba(235,194,100,.16)}
 body.dark #tip{background:rgba(14,23,36,.96);color:#e4edf7;border:1px solid rgba(138,184,230,.26)}
 body.dark .menu small{border-top-color:rgba(138,184,230,.18)}
@@ -58,9 +60,10 @@ footer.panel{bottom:12px;left:50%;transform:translateX(-50%);padding:3px 12px 3p
 #timeline::-webkit-slider-thumb{appearance:none;width:9px;height:9px;background:#171717;border-radius:50%}
 footer i{display:none}
 #play{color:#575757}
-#live{gap:4px;min-width:45px;font-size:12px;font-weight:500}
-#live span{width:6px;height:6px;border-radius:50%;background:#abb6b7}
-#live.now span{background:#087940}
+#live{gap:5px;min-width:52px;padding:0 8px;font-size:12px;font-weight:550;transition:background .15s,color .15s}
+#live span{width:6px;height:6px;border-radius:50%;background:#abb6b7;transition:background .15s,box-shadow .15s}
+#live.now{background:#e8f3ef;color:#08745f}
+#live.now span{background:#0b8f4d;box-shadow:0 0 0 2px rgba(11,143,77,.22)}
 #live.dirty span{background:#e2974e}
 #commit,#notice,#tip{font-size:12px;padding:8px 11px;border-radius:8px;pointer-events:none;overflow-wrap:anywhere}
 #commit{pointer-events:auto;position:absolute;left:50%;transform:translateX(-50%);bottom:55px;width:max-content;max-width:min(80vw,420px)}
