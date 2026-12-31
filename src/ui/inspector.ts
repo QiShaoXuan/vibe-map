@@ -1,10 +1,10 @@
 // 左下仓库评分卡（平滑 270° SVG 弧环）与右下模块详情卡。
-import { styleFor, fileOrder } from '../city/architecture.ts'
+import { fileOrder } from '../city/architecture.ts'
+import { formatNumber, styleName, t, translateIssue } from './i18n.ts'
 import type { Building, CityModel, ScoreSummary } from '../shared/types.ts'
 
 const tones: Record<string, string> = { S: '#087959', A: '#1e8154', B: '#3774ba', C: '#ce841a', D: '#ca413c' }
 const basename = (p: string) => p.split('/').at(-1)!
-const number = (n: number) => n.toLocaleString('zh-CN')
 const inspectors = new WeakMap<any, any>()
 let compact = false
 
@@ -23,7 +23,7 @@ function button(cls: string, label: any, action: () => void, title = ''): any {
 }
 
 function jump(id: string, select: (id: string | null, fly?: boolean) => void) {
-  return button('vm-cut vm-link', id === '.' ? '根目录' : id, () => select(id, true), '在地图中定位 ' + id)
+  return button('vm-cut vm-link', id === '.' ? t('rootDir') : id, () => select(id, true), t('locateInMap', { id }))
 }
 
 function meter(label: string, value: number) {
@@ -53,36 +53,36 @@ function metrics({ aai, ind, inf }: ScoreSummary) {
     }
     ring.prepend(svg)
   }
-  return node('div', 'vm-row vm-summary', ring, node('div', 'vm-stats', meter('独立性', ind), meter('信息质量', inf)))
+  return node('div', 'vm-row vm-summary', ring, node('div', 'vm-stats', meter(t('indLabel'), ind), meter(t('infLabel'), inf)))
 }
 
 function overview(card: any, data: CityModel, repo: string, select: (id: string | null, fly?: boolean) => void) {
   const { grade } = data.score
   card.style.setProperty('--tone', tones[grade])
   const cycles = node('div', 'vm-cycles vm-scroll')
-  const count = button('vm-loop', data.cycles + ' 环路', () => {
+  const count = button('vm-loop', t('cyclesBtn', { n: data.cycles }), () => {
     cycles.hidden = !cycles.hidden; count.setAttribute('aria-expanded', String(!cycles.hidden))
-  }, '查看循环依赖并定位模块')
+  }, t('cyclesTitle'))
   cycles.hidden = card.querySelector('.vm-cycles')?.hidden ?? true
   count.setAttribute('aria-expanded', String(!cycles.hidden))
   const toggle = button('vm-row vm-toggle', node('b', 'vm-grade', grade), () => {
     compact = !compact; card.dataset.compact = String(compact); toggle.setAttribute('aria-expanded', String(!compact))
-  }, repo + ' · 展开或收起仓库评分')
-  toggle.append(node('span', 'vm-cut', '仓库综合评分'))
+  }, t('repoScoreTitle', { repo }))
+  toggle.append(node('span', 'vm-cut', t('repoScore')))
   toggle.setAttribute('aria-expanded', String(!compact))
   card.dataset.compact = String(compact)
   if (data.cycles) {
     const groups = new Set(data.buildings.map(b => b.cycle).filter(ids => ids.length))
-    cycles.append(...Array.from(groups, (ids, i) => node('section', '', node('small', '', '环路 ' + (i + 1) + ' · ' + ids.length + ' 个模块'), moduleGroup(ids, select))))
+    cycles.append(...Array.from(groups, (ids, i) => node('section', '', node('small', '', t('cycleGroup', { i: i + 1, n: ids.length })), moduleGroup(ids, select))))
   } else {
-    count.classList.add('vm-clear'); cycles.append(node('small', '', '未发现模块间的循环依赖'))
+    count.classList.add('vm-clear'); cycles.append(node('small', '', t('noCycles')))
   }
   card.replaceChildren(node('div', 'vm-row vm-top', toggle, count), metrics(data.score), cycles)
 }
 
 function fileRow(file: any, choose: (file: any, row: any, explicit?: boolean) => void, openFile: any) {
   const row = button('vm-row vm-file', node('span', 'vm-cut', basename(file.path)), () => choose(file, row), file.path)
-  row.append(node('small', '', number(file.loc)))
+  row.append(node('small', '', formatNumber(file.loc)))
   row.ondblclick = () => openFile(file.path)
   if (file.status) row.prepend(node('b', 'vm-status', file.status))
   return row
@@ -90,10 +90,10 @@ function fileRow(file: any, choose: (file: any, row: any, explicit?: boolean) =>
 
 function relation(link: any, selected: string, select: any, openFile: any) {
   const target = link.from === selected ? link.to : link.from
-  if (!link.edges) return node('div', 'vm-row vm-file', jump(target, select), node('small', '', '同改 ' + link.weight + ' 次'))
-  const row = node('div', 'vm-relation', node('div', 'vm-row', jump(target, select), node('small', '', link.weight + ' 处')))
+  if (!link.edges) return node('div', 'vm-row vm-file', jump(target, select), node('small', '', t('cochangedTimes', { n: link.weight })))
+  const row = node('div', 'vm-relation', node('div', 'vm-row', jump(target, select), node('small', '', t('refsCount', { n: link.weight }))))
   for (const { from, line, to, type } of link.edges) {
-    const text = basename(from) + ':' + line + ' → ' + basename(to) + (type ? ' · 类型' : '')
+    const text = basename(from) + ':' + line + ' → ' + basename(to) + (type ? t('typeTag') : '')
     row.append(button('vm-edge', text, () => openFile(from, false, line), from + ':' + line + ' → ' + to))
   }
   return row
@@ -101,9 +101,9 @@ function relation(link: any, selected: string, select: any, openFile: any) {
 
 function buildDiagnosis(card: any, data: CityModel, b: Building, refreshing: boolean, select: any) {
   const diagnosis = node('div', 'vm-diagnosis')
-  const issues = b.issues || []
+  const issues = (b.issues || []).map(translateIssue)
   if (!b.metrics?.primary && !issues.length && !b.cycle.length) {
-    diagnosis.append(node('small', '', '未发现明显的结构问题'))
+    diagnosis.append(node('small', '', t('noIssues')))
     return diagnosis
   }
   const cross = b.cycle.length && data.buildings.some(other => other.cycle === b.cycle && other.district !== b.district)
@@ -130,10 +130,10 @@ function resolveCardState(card: any, b: Building, repo: string) {
 
 function buildModuleTabs(b: Building, data: CityModel, state: any, path: any, select: any, openFile: any, refreshing: boolean, card: any) {
   const groups: Array<[string, any[], string]> = [
-    ['文件', fileOrder(b.files).map(entry => entry.file), '模块内文件'],
-    ['依赖', data.links.filter(l => l.from === b.id), '本模块引用的其他模块'],
-    ['被依赖', data.links.filter(l => l.to === b.id), '引用本模块的其他模块'],
-    ['共变', data.temporal.filter(l => l.to === b.id || l.from === b.id), '历史提交中共同改动的模块'],
+    [t('tabFiles'), fileOrder(b.files).map(entry => entry.file), t('tabFilesTitle')],
+    [t('tabImports'), data.links.filter(l => l.from === b.id), t('tabImportsTitle')],
+    [t('tabImportedBy'), data.links.filter(l => l.to === b.id), t('tabImportedByTitle')],
+    [t('tabCochange'), data.temporal.filter(l => l.to === b.id || l.from === b.id), t('tabCochangeTitle')],
   ]
   const tabs = node('div', 'vm-row vm-tabs'), list = node('div', 'vm-list'), actions = node('div', 'vm-row vm-actions')
   const choose = (file: any, row: any, explicit = true) => {
@@ -141,8 +141,8 @@ function buildModuleTabs(b: Building, data: CityModel, state: any, path: any, se
     list.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false')
     row.setAttribute('aria-pressed', 'true')
     actions.replaceChildren(
-      button('vm-open', '打开', () => openFile(file.path), '打开 ' + file.path),
-      button('vm-diff', '对比', () => openFile(file.path, true), '查看差异 ' + file.path))
+      button('vm-open', t('openBtn'), () => openFile(file.path), t('openTitle', { p: file.path })),
+      button('vm-diff', t('diffBtn'), () => openFile(file.path, true), t('diffTitle', { p: file.path })))
   }
   const show = (index: number) => {
     if (list.children.length) state.tops[state.active] = list.scrollTop
@@ -153,13 +153,13 @@ function buildModuleTabs(b: Building, data: CityModel, state: any, path: any, se
     list.replaceChildren(...rows.map(row => (index ? relation(row, b.id, select, openFile) : fileRow(row, choose, openFile))))
     if (index || !rows.length) actions.replaceChildren()
     else { const initial = Math.max(0, rows.findIndex(f => f.path === state.paths.get(b.id))); choose(rows[initial], list.children[initial], false) }
-    if (!rows.length) list.append(node('small', 'vm-empty', '暂无' + label + '记录'))
+    if (!rows.length) list.append(node('small', 'vm-empty', t('noTabRecords', { label })))
     list.scrollTop = state.tops[index] ?? 0
   }
   const more = button('vm-more', '⋯', () => {
     tabs.hidden = !tabs.hidden; more.setAttribute('aria-expanded', String(!tabs.hidden))
     if (tabs.hidden) show(0)
-  }, '文件、依赖、被依赖和共变')
+  }, t('moreTitle'))
   tabs.hidden = refreshing ? card.querySelector('.vm-tabs').hidden : true
   more.setAttribute('aria-expanded', String(!tabs.hidden))
   groups.forEach(([label, rows, title], i) => tabs.append(button('', label + ' ' + rows.length, () => show(i), title)))
@@ -172,11 +172,11 @@ function moduleInfo(card: any, data: CityModel, b: Building, select: any, openFi
   card.dataset.module = b.id
   card.style.setProperty('--tone', tones[grade])
   const path = node('div', 'vm-path', b.path?.split('/').slice(0, -1).join('/') || repo)
-  path.title = (b.path || repo) + ' · ' + styleFor(b.language)
+  path.title = (b.path || repo) + ' · ' + styleName(b.language)
   if (state.paths.has(b.id)) path.textContent = path.title = state.paths.get(b.id)
-  const header = node('div', 'vm-row vm-heading', node('strong', 'vm-cut', b.name === '.' ? '根目录' : b.name), button('vm-grade', grade + ' ' + b.score.aai, () => select(null), '关闭模块详情'))
-  const facts = node('div', 'vm-facts', [b.language, b.loc + ' 行', b.files.length + ' 文件', b.cycle.length + ' 环路'].join(' · '))
-  const stats = node('div', 'vm-row vm-stats', meter('独立性', b.score.ind), meter('信息质量', b.score.inf))
+  const header = node('div', 'vm-row vm-heading', node('strong', 'vm-cut', b.name === '.' ? t('rootDir') : b.name), button('vm-grade', grade + ' ' + b.score.aai, () => select(null), t('closeModuleTitle')))
+  const facts = node('div', 'vm-facts', t('moduleFacts', { lang: b.language, loc: b.loc, files: b.files.length, cycles: b.cycle.length }))
+  const stats = node('div', 'vm-row vm-stats', meter(t('indLabel'), b.score.ind), meter(t('infLabel'), b.score.inf))
   const diagnosis = buildDiagnosis(card, data, b, refreshing, select)
   const { tabs, list, actions, more, show } = buildModuleTabs(b, data, state, path, select, openFile, refreshing, card)
   const scroll = node('div', 'vm-scroll', path, stats, facts, diagnosis, tabs, list)

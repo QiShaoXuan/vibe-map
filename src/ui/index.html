@@ -20,7 +20,7 @@
   <button id="minus" title="缩小" data-icon="minus"></button><button id="zoom" title="适配全城 (R / 0) · 右键打开工具 (⌘K)" aria-label="适配全城" data-menu="tools">100%</button><button id="plus" title="放大" data-icon="plus"></button>
   <i></i><button id="track" title="跟随 AI (F)" role="switch" aria-checked="false" data-icon="fit"></button><button id="tour" title="架构巡航 (T)" role="switch" aria-checked="false" data-icon="compass"></button>
   <i></i><button id="export" title="导出 A1 图纸 SVG + PDF (E) · 右键更多格式" data-icon="export"></button>
-  <i></i><button id="themeToggle" title="切换深色 / 浅色主题 (D)" aria-label="切换深色 / 浅色主题" aria-pressed="false" data-icon="moon"></button><button id="about" title="图鉴与评分说明 (?)" aria-label="图鉴与评分说明" data-icon="info"></button>
+  <i></i><button id="themeToggle" title="切换深色 / 浅色主题 (D)" aria-label="切换深色 / 浅色主题" aria-pressed="false" data-icon="moon"></button><button id="langToggle" title="切换界面语言 (中文 / English)" aria-label="切换语言">EN</button><button id="about" title="图鉴与评分说明 (?)" aria-label="图鉴与评分说明" data-icon="info"></button>
 </nav>
 <section class="panel menu" id="settings" hidden>
   <strong>地图图层</strong>
@@ -31,6 +31,7 @@
   <label>动态配景（行人/车辆/飞行器）<input type="checkbox" checked id="ambient"></label>
   <label>局部放大镜 (L)<input type="checkbox" id="loupe"></label>
   <label>主题<select id="theme"><option value="light">浅色 · Archival Rag</option><option value="dark">深色 · Deep Cyanotype</option><option value="auto">跟随系统</option></select></label>
+  <label>语言<select id="lang"><option value="auto">跟随系统</option><option value="zh">中文</option><option value="en">English</option></select></label>
   <label>渲染 <small id="backend"></small><select id="renderer"><option value="auto">Painter 2D</option><option value="webgl">WebGL 2</option></select></label>
   <label>跟随 Agent 活动<input type="checkbox" id="follow"></label>
   <label>剖切 <span id="height"></span><input type="range" min="1" max="100" value="100" id="cut"></label>

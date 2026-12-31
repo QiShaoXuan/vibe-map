@@ -1,4 +1,5 @@
 // 虚拟滚动源码与统一 Diff 阅读弹窗。
+import { formatNumber, t } from './i18n.ts'
 let current: HTMLDialogElement | null = null
 let stylesReady: Promise<unknown> | undefined
 const rowHeight = 22
@@ -81,7 +82,7 @@ function revealReaderRow(st: ReaderState, i: number) {
 
 function updateReaderCount(st: ReaderState) {
   st.prev.disabled = st.next.disabled = !st.matches.length
-  st.counter.textContent = !st.search.value ? '' : !st.matches.length ? '无匹配' :
+  st.counter.textContent = !st.search.value ? '' : !st.matches.length ? t('readerNoMatch') :
     (st.active + 1) + ' / ' + st.matches.length + (st.matches.length === 10000 ? '+' : '')
 }
 
@@ -112,14 +113,14 @@ function runReaderFind(st: ReaderState) {
 function jumpReaderLine(st: ReaderState, n: number) {
   if (!st.rows.length || !Number.isSafeInteger(n) || n < 1) return
   const i = st.numbers ? st.numbers.findIndex(([, num]) => num === n) : n - 1
-  if (i < 0 || i >= st.rows.length) { st.status.textContent = st.numbers ? '变更中没有该行' : '行号超出文件范围'; return }
+  if (i < 0 || i >= st.rows.length) { st.status.textContent = t(st.numbers ? 'readerLineNotInDiff' : 'readerLineOutOfRange'); return }
   st.active = -1; updateReaderCount(st)
-  st.status.textContent = '第 ' + n + ' 行'
+  st.status.textContent = t('readerLineAt', { n })
   revealReaderRow(st, i)
 }
 
 function showReaderData(st: ReaderState, data: { text: string; diff: string }, changes: boolean) {
-  clearTimeout(st.copyTimer); st.copy.textContent = '复制'; st.diff = changes
+  clearTimeout(st.copyTimer); st.copy.textContent = t('copy'); st.diff = changes
   st.fileTab.setAttribute('aria-pressed', String(!st.diff))
   st.diffTab.setAttribute('aria-pressed', String(st.diff))
   st.source = st.diff ? data.diff : data.text
@@ -134,9 +135,9 @@ function showReaderData(st: ReaderState, data: { text: string; diff: string }, c
   if (st.diff && st.numbers) {
     const added = st.numbers.filter(row => row[2] === 'added').length
     const removed = st.numbers.filter(row => row[2] === 'removed').length
-    st.status.textContent = '新增 ' + added + ' 行　删除 ' + removed + ' 行'
-  } else st.status.textContent = st.rows.length.toLocaleString() + ' 行'
-  if (!st.rows.length) st.page.append(element('div', 'vr-empty', st.diff ? '此版本无可显示的变更' : '空文件'))
+    st.status.textContent = t('readerDiffStats', { a: added, r: removed })
+  } else st.status.textContent = t('readerLines', { n: formatNumber(st.rows.length) })
+  if (!st.rows.length) st.page.append(element('div', 'vr-empty', t(st.diff ? 'readerNoDiff' : 'readerEmptyFile')))
   runReaderFind(st)
   if (!st.search.value && st.line > 0) jumpReaderLine(st, Number(st.line))
 }
@@ -160,24 +161,24 @@ function handleReaderKeydown(st: ReaderState, event: KeyboardEvent) {
 
 function buildReaderDialog(path: string, rev: string, diff: boolean, line: number): ReaderState {
   const dialog = element('dialog', 'vm-reader')
-  dialog.setAttribute('aria-label', '查看文件 ' + path)
+  dialog.setAttribute('aria-label', t('readerAria', { path }))
   dialog.innerHTML = [
     '<div class="vr-head">',
     '<svg width="20" height="22" viewBox="0 0 20 22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h7l6 6v13H3v-19zM11 2v6h6M6 12h8M6 16h5"/></svg>',
     '<bdi class="vr-name"></bdi><span class="vr-rev"></span>',
-    '<button class="vr-copy" disabled>复制</button><button class="vr-close" title="关闭 (Esc)" aria-label="关闭">×</button>',
-    '</div><div class="vr-bar"><div class="vr-mode"><button disabled>文件</button><button disabled>变更</button></div>',
+    `<button class="vr-copy" disabled>${t('copy')}</button><button class="vr-close" title="${t('closeEsc')}" aria-label="${t('closeAria')}">×</button>`,
+    `</div><div class="vr-bar"><div class="vr-mode"><button disabled>${t('readerFileTab')}</button><button disabled>${t('readerDiffTab')}</button></div>`,
     '<div class="vr-find"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="6.5" cy="6.5" r="5"/><path d="M10 10l4 4"/></svg>',
-    '<input type="search" aria-label="文件内搜索" placeholder="文件内搜索" spellcheck="false" disabled><output></output>',
-    '<button title="上一处 (Shift+Enter)" aria-label="上一处" disabled>↑</button><button title="下一处 (Enter)" aria-label="下一处" disabled>↓</button>',
-    '</div></div><div class="vr-scroll" tabindex="0" aria-label="文件内容"><div class="vr-page"></div></div>',
-    '<div class="vr-bottom"><span role="status">正在读取…</span><label>跳至 <input inputmode="numeric" aria-label="行号" placeholder="行号" disabled> 行</label></div>',
+    `<input type="search" aria-label="${t('readerFindPlaceholder')}" placeholder="${t('readerFindPlaceholder')}" spellcheck="false" disabled><output></output>`,
+    `<button title="${t('readerPrevTitle')}" aria-label="${t('readerPrevAria')}" disabled>↑</button><button title="${t('readerNextTitle')}" aria-label="${t('readerNextAria')}" disabled>↓</button>`,
+    `</div></div><div class="vr-scroll" tabindex="0" aria-label="${t('readerContentAria')}"><div class="vr-page"></div></div>`,
+    `<div class="vr-bottom"><span role="status">${t('readerLoading')}</span><label>${t('readerJumpPrefix')}<input inputmode="numeric" aria-label="${t('readerLinePlaceholder')}" placeholder="${t('readerLinePlaceholder')}" disabled>${t('readerJumpSuffix')}</label></div>`,
   ].join('')
   const $ = <T extends HTMLElement = HTMLElement>(s: string) => dialog.querySelector(s) as T
   const [fileTab, diffTab] = dialog.querySelectorAll<HTMLButtonElement>('.vr-mode button')
   const [prev, next] = dialog.querySelectorAll<HTMLButtonElement>('.vr-find button')
   $('.vr-name').textContent = $('.vr-name').title = path
-  $('.vr-rev').textContent = rev === 'live' ? '工作区' : String(rev).slice(0, 8)
+  $('.vr-rev').textContent = rev === 'live' ? t('readerWorkspace') : String(rev).slice(0, 8)
   return {
     dialog, fileTab, diffTab, prev, next, copy: $<HTMLButtonElement>('.vr-copy'),
     view: $('.vr-scroll'), page: $('.vr-page'), status: $('[role=status]'),
@@ -213,9 +214,9 @@ export async function readFile(path: string, diff = false, line = 0, rev = 'live
   st.dialog.onkeydown = e => handleReaderKeydown(st, e)
   st.copy.onclick = async () => {
     const value = st.source
-    try { await navigator.clipboard.writeText(value); if (st.source === value) st.copy.textContent = '已复制' }
-    catch { st.copy.textContent = '复制失败' }
-    clearTimeout(st.copyTimer); st.copyTimer = setTimeout(() => { st.copy.textContent = '复制' }, 1600)
+    try { await navigator.clipboard.writeText(value); if (st.source === value) st.copy.textContent = t('copied') }
+    catch { st.copy.textContent = t('copyFailed') }
+    clearTimeout(st.copyTimer); st.copyTimer = setTimeout(() => { st.copy.textContent = t('copy') }, 1600)
   }
   document.body.append(st.dialog); st.dialog.showModal()
   try {
@@ -223,13 +224,13 @@ export async function readFile(path: string, diff = false, line = 0, rev = 'live
     const data = await response.json()
     await stylesReady
     if (!st.dialog.open) return
-    if (!response.ok || data.error || typeof data.text !== 'string' || typeof data.diff !== 'string') throw new Error(data.error || '无法读取该文件')
+    if (!response.ok || data.error || typeof data.text !== 'string' || typeof data.diff !== 'string') throw new Error(data.error || t('readerCannotRead'))
     st.fileTab.disabled = st.diffTab.disabled = false
     st.fileTab.onclick = () => { if (st.diff) showReaderData(st, data, false) }
     st.diffTab.onclick = () => { if (!st.diff) showReaderData(st, data, true) }
     resize.observe(st.view); showReaderData(st, data, diff)
   } catch (error: any) {
     if (!st.dialog.open) return
-    st.status.textContent = '读取失败'; st.page.replaceChildren(element('div', 'vr-empty', error.message))
+    st.status.textContent = t('readerReadFailed'); st.page.replaceChildren(element('div', 'vr-empty', error.message))
   }
 }

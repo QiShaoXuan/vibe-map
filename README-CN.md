@@ -8,10 +8,10 @@
 
 ## 功能简介
 
-- **把代码变成一座看得懂的城市**：不同语言和职责的模块会长成 12 种风格各异的建筑，支持浅色纸纹与深色蓝图两套主题，随时旋转缩放、点楼看源码。
+- **把代码变成一座看得懂的城市**：不同语言和职责的模块会长成 12 种风格各异的建筑，支持浅色纸纹与深色蓝图两套主题，以及根据系统语言自动切换的中英双语界面，随时旋转缩放、点楼看源码。
 - **一眼看出代码健不健康**：自动给整个仓库和每个模块打分，哪块代码太臃肿、哪几个模块互相缠着依赖、哪些文件总是一起改，直接标在地图上。
 - **像看直播一样围观 AI 写代码**：开着它让 Codex、Claude Code 或 Antigravity 干活，AI 读到哪、改到哪，对应的楼就会亮起来；打开「跟随 AI」，镜头还会自动追着它跑。
-- **整座城市是活的**：行人、汽车和骑手会按模块之间的依赖关系，从起点楼里出来、沿着四通八达的街道去到终点楼里；天上时不时还有小飞机悠闲掠过。
+- **整座城市是活的**：搬货的送货员、5 种汽车和 3 种骑手会按模块依赖从起点楼里出来、沿真实街道送达终点楼里；闲散人等则在全城道路与广场自由漫步，天上时不时还有小飞机悠闲掠过。
 - **回放项目是怎么一步步长大的**：拖动底部时间轴，就能看到这座城市从第一次提交慢慢拔地而起的完整过程。
 - **零配置、多项目同开、还能出海报**：一条 `npx` 命令直接跑，同时盯好几个项目也不打架，喜欢的话还能一键导出高清横向 A1 建筑图纸。
 
@@ -86,12 +86,12 @@ npm test
 | 目录 | 职责 | 说明 |
 | --- | --- | --- |
 | `SKILL.md` | Agent 一句话启动与多项目管控技能文档 | [SKILL.md](./SKILL.md) |
-| `src/shared/` | 跨模块共享 TS 类型契约（零运行时代码） | [shared/README.md](./src/shared/README.md) |
+| `src/shared/` | 跨模块共享 TS 类型契约与纯工具函数（`path` / `target`） | [shared/README.md](./src/shared/README.md) |
 | `src/analysis/` | 多语言静态分析、AST 预算掩码、Tree-sitter 适配器、Git 快照与磁盘持久化增量缓存 | [analysis/README.md](./src/analysis/README.md) |
 | `src/scoring/` | 目录/语言拆楼分区、强连通分量、隐性耦合与 IND/INF/AAI 架构评分 | [scoring/README.md](./src/scoring/README.md) |
 | `src/city/` | 浅/深双色板、12 种建筑造型与制图基元、街区排布、高架/地下管道/环路几何 | [city/README.md](./src/city/README.md) |
 | `src/render/` | 相机运动学、Painter 2D / WebGL 2 渲染、3D 实时动效、Git 生长过渡与 A1 导出 | [render/README.md](./src/render/README.md) |
-| `src/ui/` | 页面布局、270° SVG 评分弧环、详情卡、图鉴说明弹窗、虚拟滚动源码/Diff、时间轴与导演 | [ui/README.md](./src/ui/README.md) |
+| `src/ui/` | 页面布局、中英双语 i18n、270° SVG 评分弧环、详情卡、图鉴说明弹窗、虚拟滚动源码/Diff、时间轴与导演 | [ui/README.md](./src/ui/README.md) |
 | `src/server/` | 本地只读 HTTP/SSE 服务、AI 会话只读尾行监听、双文件 A1 落盘、活动转发与 CLI 复算器 | [server/README.md](./src/server/README.md) |
 | `scripts/` | TypeScript 类型检查/构建脚本与 `npx` 一键启停管控脚本 | [build.ts](./scripts/build.ts) · [vibemap-ctl.mjs](./scripts/vibemap-ctl.mjs) |
 | `tests/` | 按模块组织的 TypeScript 单元测试套件 | `npm test` |

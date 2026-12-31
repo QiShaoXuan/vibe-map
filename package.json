@@ -22,7 +22,8 @@
     "dist",
     "scripts/vibemap-ctl.mjs",
     "SKILL.md",
-    "README.md"
+    "README.md",
+    "README-CN.md"
   ],
   "scripts": {
     "build": "node scripts/build.ts",

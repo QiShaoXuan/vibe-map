@@ -47,6 +47,7 @@ nav button,footer button{height:26px;min-width:27px;justify-content:center;borde
 nav button:hover,footer button:hover,.menu button:hover,#results button:hover,button.active,#results button:focus{background:#e8f3ef;color:#08745f}
 #track.paused{color:#ba7028;background:#fff4df}
 #zoom{font:550 12px system-ui;width:41px;color:#222;font-variant-numeric:tabular-nums}
+#langToggle{font:600 11px system-ui;min-width:27px;padding:0 5px;letter-spacing:.02em}
 i{display:block;width:1px;height:13px;background:#dedede;margin:0 2px}
 .menu{top:53px;right:12px;width:251px;padding:16px;max-height:calc(100vh - 160px);overflow:auto;line-height:1.65;z-index:8}
 .menu label{display:flex;align-items:center;justify-content:space-between;margin:11px 0}

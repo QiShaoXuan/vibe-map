@@ -8,10 +8,10 @@ Render any local repository into an interactive 3D axonometric code city with Gi
 
 ## What It Does
 
-- **Turn your codebase into a living city**: Modules grow into 12 distinct architectural styles based on their language and role, with crisp light and dark themes you can freely orbit, zoom, and inspect.
+- **Turn your codebase into a living city**: Modules grow into 12 distinct architectural styles based on their language and role, with crisp light and dark themes plus built-in English/Chinese UI (auto-detected from system language) you can freely orbit, zoom, and inspect.
 - **Spot messy architecture at a glance**: Scores your whole repo and every module, highlighting oversized hotspots, tangled circular dependencies, and files that always change together right on the map.
 - **Watch your AI code live**: Works out of the box with Codex, Claude Code, and Antigravity — buildings light up as your agent reads or edits files, and Follow AI smoothly tracks its work like a live camera director.
-- **A city full of motion**: Pedestrians, cars, and riders emerge from source buildings, follow real streets along your module dependencies, and head inside destination buildings, while aircraft drift across the sky.
+- **A city full of motion**: Cargo-carrying porters, 5 car models, and 3 rider types emerge from source buildings, follow real streets along your module dependencies, and head inside destination buildings; free-roaming wanderers stroll across streets and plazas while aircraft drift across the sky.
 - **Replay how your project grew**: Scrub or play the Git timeline to watch the city grow building by building from its earliest commits.
 - **Zero setup, multi-project, poster-ready**: Launch with a single `npx` command, run multiple repositories side by side, and export crisp landscape A1 architectural posters anytime.
 
@@ -82,12 +82,12 @@ Each core module includes its own `README.md` detailing responsibilities, data f
 | Directory | Responsibility | Docs |
 | --- | --- | --- |
 | `SKILL.md` | Agent skill for one-sentence launch and multi-project control | [SKILL.md](./SKILL.md) |
-| `src/shared/` | Shared TypeScript contracts across modules (zero runtime code) | [shared/README.md](./src/shared/README.md) |
+| `src/shared/` | Shared TypeScript contracts and pure cross-module helpers (`path`, `target`) | [shared/README.md](./src/shared/README.md) |
 | `src/analysis/` | Multi-language static analysis, AST budget gating, Tree-sitter adapter, Git snapshots, and persistent disk cache | [analysis/README.md](./src/analysis/README.md) |
 | `src/scoring/` | Directory/language building partitioning, SCC cycle detection, hidden temporal coupling, and IND/INF/AAI scoring | [scoring/README.md](./src/scoring/README.md) |
 | `src/city/` | Light/dark architectural palettes, 12 building styles & drafting primitives, district layout, viaduct/conduit/cycle geometry | [city/README.md](./src/city/README.md) |
 | `src/render/` | Camera kinematics, Painter 2D / WebGL 2 rendering, 3D live VFX, smooth Git growth transitions, and A1 plate export | [render/README.md](./src/render/README.md) |
-| `src/ui/` | Shell layout, 270° SVG score ring, inspector card, visual guide modal, virtualized source/diff reader, timeline, and director | [ui/README.md](./src/ui/README.md) |
+| `src/ui/` | Shell layout, English/Chinese i18n, 270° SVG score ring, inspector card, visual guide modal, virtualized source/diff reader, timeline, and director | [ui/README.md](./src/ui/README.md) |
 | `src/server/` | Local loopback HTTP/SSE server, read-only AI session tail watcher, dual-file A1 export endpoint, activity forwarder, and CLI inspector | [server/README.md](./src/server/README.md) |
 | `scripts/` | TypeScript typecheck/build script and `npx` instance manager CLI | [build.ts](./scripts/build.ts) · [vibemap-ctl.mjs](./scripts/vibemap-ctl.mjs) |
 | `tests/` | Modular TypeScript test suite | `npm test` |

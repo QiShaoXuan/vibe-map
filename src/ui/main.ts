@@ -4,6 +4,7 @@ import { createDirector } from './director.ts'
 import { inspect } from './inspector.ts'
 import { readFile } from './reader.ts'
 import { openGuide } from './guide.ts'
+import { applyStaticDomI18n, getLocale, resolveLocale, setLocale, t } from './i18n.ts'
 import { buildPlateFiles, exportPlate } from '../render/plate.ts'
 import { city } from '../render/view.ts'
 import { model } from '../scoring/model.ts'
@@ -43,7 +44,7 @@ function loadPrefs() {
   try {
     const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || 'null')
     if (!saved || typeof saved !== 'object') return
-    for (const id of ['links', 'theme', 'renderer']) if (saved[id] != null && $(id)) $(id).value = saved[id]
+    for (const id of ['links', 'theme', 'lang', 'renderer']) if (saved[id] != null && $(id)) $(id).value = saved[id]
     for (const id of ['types', 'manifestEntries', 'names', 'ambient']) if (typeof saved[id] === 'boolean' && $(id)) $(id).checked = saved[id]
   } catch { /* 忽略不可用的本地存储 */ }
 }
@@ -51,7 +52,7 @@ function loadPrefs() {
 function savePrefs() {
   try {
     localStorage.setItem(PREFS_KEY, JSON.stringify({
-      links: $('links').value, theme: $('theme').value, renderer: $('renderer').value,
+      links: $('links').value, theme: $('theme').value, lang: $('lang')?.value || 'auto', renderer: $('renderer').value,
       types: $('types').checked, manifestEntries: $('manifestEntries').checked, names: $('names').checked, ambient: $('ambient').checked,
     }))
   } catch { /* 忽略隐私模式限制 */ }
@@ -73,7 +74,7 @@ function menu(id?: string) {
 async function fetchApi(path: string) {
   const r = await fetch('/api/' + path, { headers: { 'X-VibeMap': 'local' } })
   const body = await r.json()
-  if (!r.ok) throw Error(body.error || '无法读取仓库')
+  if (!r.ok) throw Error(body.error || t('readRepoFailed'))
   return body
 }
 
@@ -120,7 +121,7 @@ function renderCards(app: AppCtx) {
   $('score').hidden = !app.data.buildings.length
   inspect({ data: app.data, selected: app.selected, select: (id, fly) => manualSelect(app, id, fly), openFile: (p, d, l) => openFile(app, p, d, l), repo: app.repo })
   $('cut').disabled = !app.selected
-  $('height').textContent = app.selected ? $('cut').value + '%' : '请先选楼'
+  $('height').textContent = app.selected ? $('cut').value + '%' : t('selectBuildingFirst')
 }
 
 function selectBuilding(app: AppCtx, id: string | null, fly = false) {
@@ -152,7 +153,15 @@ function renderSearchMatches(app: AppCtx) {
   if (q) for (const f of app.snapshot.files.filter(f => f.path.toLowerCase().includes(q)).slice(0, 60)) {
     add(f.path, () => { selectBuilding(app, app.data!.byPath.get(f.path) || null, true); openFile(app, f.path) })
   }
-  if (!app.results.childNodes.length) app.results.textContent = '没有匹配的模块或文件'
+  if (!app.results.childNodes.length) app.results.textContent = t('noSearchMatch')
+}
+
+function updateStatsBar(app: AppCtx) {
+  if (!app.data || !app.snapshot) return
+  $('stats').textContent = t('statsBar', {
+    b: app.data.buildings.length, f: app.snapshot.files.length, e: app.data.edgeCount,
+    c: app.history.reduce((n, h) => n + (h.count || 1), 0), fr: app.history.length, s: app.snapshot.skipped ?? 0,
+  })
 }
 
 function rebuildModel(app: AppCtx) {
@@ -162,16 +171,15 @@ function rebuildModel(app: AppCtx) {
     { manifestEntries: $('manifestEntries').checked })
   if (!app.data.buildings.some(b => b.id === app.selected)) app.selected = null
   app.map.set(app.data, app.selected); renderCards(app)
-  $('stats').textContent = app.data.buildings.length + ' 个模块 · ' + app.snapshot.files.length + ' 个文件 · ' +
-    app.data.edgeCount + ' 条文件依赖 · ' + app.history.reduce((n, h) => n + (h.count || 1), 0) +
-    ' 次提交 · ' + app.history.length + ' 帧 · 跳过 ' + (app.snapshot.skipped ?? 0) + ' 项'
-  if (!app.data.buildings.length) note(app, '当前版本没有可分析的源文件', 0)
+  updateStatsBar(app)
+  if (!app.data.buildings.length) note(app, t('noSourceFiles'), 0)
   if (document.activeElement === app.search) renderSearchMatches(app)
 }
 
 function handleActivity(app: AppCtx, msg: ActivityEvent) {
   const kind = msg.kind || msg.action
-  const name = ({ read: '读取', search: '搜索', write: '写入', command: '命令', agent: '代理', edit: '编辑' } as Record<string, string>)[kind] || '活动'
+  const keyMap: Record<string, string> = { read: 'actRead', search: 'actSearch', write: 'actWrite', command: 'actCommand', agent: 'actAgent', edit: 'actEdit' }
+  const name = t(keyMap[kind] || 'actDefault')
   const id = app.map.event({ ...msg, kind, action: name })
   app.director.track(id)
   note(app, name + ' · ' + msg.path, 1800)
@@ -181,7 +189,7 @@ function toggleFollow(app: AppCtx) {
   if (!app.tl.isLive()) {
     app.tl.goLive()
     app.director.enableFollow()
-    note(app, '已切回实时并开启跟随 AI')
+    note(app, t('switchedLiveFollow'))
     return
   }
   app.director.toggleFollow()
@@ -201,7 +209,7 @@ function applyTheme(app: AppCtx, persist = true) {
   if (btn) {
     icon(btn, dark ? 'sun' : 'moon')
     btn.setAttribute('aria-pressed', String(dark))
-    btn.title = dark ? '切换为浅色 · Archival Rag (D)' : '切换为深色 · Deep Cyanotype (D)'
+    btn.title = t(dark ? 'themeToLight' : 'themeToDark')
   }
   if (persist) savePrefs()
 }
@@ -209,14 +217,38 @@ function applyTheme(app: AppCtx, persist = true) {
 function toggleTheme(app: AppCtx) {
   $('theme').value = currentTheme() === 'dark' ? 'light' : 'dark'
   applyTheme(app, true)
-  note(app, currentTheme() === 'dark' ? '已切换至深色蓝图 · Deep Cyanotype' : '已切换至浅色纸纹 · Archival Rag', 1600)
+  note(app, t(currentTheme() === 'dark' ? 'switchedDark' : 'switchedLight'), 1600)
+}
+
+function syncFollowTitle() {
+  const track = $('track')
+  if (!track) return
+  track.title = track.classList.contains('paused') ? t('followPaused') : track.classList.contains('active') ? t('followOn') : t('followOff')
+}
+
+function applyLanguage(app: AppCtx, persist = true) {
+  setLocale(resolveLocale($('lang')?.value || 'auto'))
+  applyStaticDomI18n()
+  if (!app.repo) { document.title = t('pageTitle'); $('repo').textContent = t('loading') }
+  syncFollowTitle()
+  applyTheme(app, false)
+  app.tl?.refreshLabels?.()
+  renderCards(app)
+  updateStatsBar(app)
+  if (persist) savePrefs()
+}
+
+function toggleLanguage(app: AppCtx) {
+  $('lang').value = getLocale() === 'zh' ? 'en' : 'zh'
+  applyLanguage(app, true)
+  note(app, t('switchedLang'), 1600)
 }
 
 function runDemoVfx(app: AppCtx) {
   menu()
-  for (const t of app.demoTimers) clearTimeout(t)
+  for (const tmr of app.demoTimers) clearTimeout(tmr)
   app.demoTimers = []
-  if (!app.data?.buildings?.length) return note(app, '请先加载代码地图')
+  if (!app.data?.buildings?.length) return note(app, t('loadMapFirst'))
   const picks = app.data.buildings.slice().sort((a, b) => b.loc - a.loc).slice(0, 5)
   const pathOf = (b: any) => b?.files?.[0]?.path || b?.id
   const script: Array<{ delay: number; kind: any; agent: string; path: string }> = [
@@ -255,11 +287,11 @@ function downloadBlob(app: AppCtx, blob: Blob, ext: string, filename?: string) {
 
 async function handleExportPlates(app: AppCtx) {
   menu()
-  if (!app.data?.buildings.length) return note(app, '请先加载代码地图')
+  if (!app.data?.buildings.length) return note(app, t('loadMapFirst'))
   const button = $<HTMLButtonElement>('export')
   button.disabled = true
   const prefix = (app.repo + '-' + app.rev.slice(0, 7)).replace(/[^\w.-]+/g, '_')
-  note(app, '正在生成独立 A1 图纸（SVG + PDF）…', 0)
+  note(app, t('exportingPlates'), 0)
   try {
     const opts = buildPlateOptions(app)
     const { svgText, pdfBytes } = await buildPlateFiles(app.map.vector(), opts)
@@ -270,13 +302,13 @@ async function handleExportPlates(app: AppCtx) {
     })
     if (resp.ok) {
       const saved = await resp.json()
-      note(app, '已导出双文件至 ' + saved.dir + '（SVG + PDF）', 4200)
+      note(app, t('exportedDual', { dir: saved.dir }), 4200)
     } else {
       downloadBlob(app, await exportPlate(app.map.vector(), opts), 'zip', prefix + '-A1.zip')
-      note(app, '已生成 A1 图纸包 · SVG + PDF')
+      note(app, t('exportedZip'))
     }
   } catch (error: any) {
-    note(app, '导出失败 · ' + error.message)
+    note(app, t('exportFailed', { msg: error.message }))
   } finally {
     button.disabled = false
   }
@@ -284,9 +316,9 @@ async function handleExportPlates(app: AppCtx) {
 
 function handleBookmarkKey(app: AppCtx, e: KeyboardEvent, slot: string) {
   e.preventDefault()
-  if (e.shiftKey) { app.bookmarks.set(slot, app.map.pose()); saveBookmarks(app); note(app, '已保存视角 ' + slot) }
-  else if (app.bookmarks.has(slot)) { app.director.manual(); app.map.goTo(app.bookmarks.get(slot)); note(app, '视角 ' + slot) }
-  else note(app, '视角 ' + slot + ' 为空，按 Shift + ' + slot + ' 保存')
+  if (e.shiftKey) { app.bookmarks.set(slot, app.map.pose()); saveBookmarks(app); note(app, t('bookmarkSaved', { slot })) }
+  else if (app.bookmarks.has(slot)) { app.director.manual(); app.map.goTo(app.bookmarks.get(slot)); note(app, t('bookmarkLoaded', { slot })) }
+  else note(app, t('bookmarkEmpty', { slot }))
 }
 
 function handleEscapeKey(app: AppCtx) {
@@ -354,6 +386,8 @@ function wireToolbarAndMenus(app: AppCtx) {
   $('loupe').onchange = () => setLoupe(app, app.holdingZ)
   $('theme').onchange = () => applyTheme(app, true)
   $('themeToggle').onclick = () => { menu(); toggleTheme(app) }
+  if ($('lang')) $('lang').onchange = () => applyLanguage(app, true)
+  if ($('langToggle')) $('langToggle').onclick = () => { menu(); toggleLanguage(app) }
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if ($('theme').value === 'auto') applyTheme(app, false) })
   $('renderer').onchange = (e: any) => { app.map.configure({ renderer: e.target.value }); savePrefs() }
   $('track').onclick = () => toggleFollow(app)
@@ -392,16 +426,16 @@ function wireSearchAndExports(app: AppCtx) {
   $('svg').onclick = () => { menu(); downloadBlob(app, vector(), 'svg') }
   $('png').onclick = () => { menu(); app.canvas.toBlob(b => { if (b) downloadBlob(app, b, 'png') }) }
   if ($('zip')) $('zip').onclick = async () => {
-    menu(); if (!app.data?.buildings.length) return note(app, '请先加载代码地图')
+    menu(); if (!app.data?.buildings.length) return note(app, t('loadMapFirst'))
     downloadBlob(app, await exportPlate(app.map.vector(), buildPlateOptions(app)), 'zip', app.repo + '-' + app.rev.slice(0, 7) + '-A1.zip')
-    note(app, '已下载 A1 图纸包 · ZIP')
+    note(app, t('downloadedZip'))
   }
   $('pdf').onclick = async () => {
     menu()
     const img = new Image()
     img.src = URL.createObjectURL(vector())
     try { await img.decode(); $('print').replaceChildren(img); window.print() }
-    catch { note(app, '打印预览加载失败，请先导出 SVG') }
+    catch { note(app, t('printFailed')) }
     finally { URL.revokeObjectURL(img.src) }
   }
 }
@@ -425,7 +459,7 @@ function bootstrap() {
       const tip = $('tip')
       tip.hidden = !f || app.holdingZ || $('loupe').checked
       if (tip.hidden) return
-      tip.textContent = f.path + '\n' + f.language + ' · ' + f.loc + ' 行 · 复杂度 ' + f.complexity
+      tip.textContent = f.path + '\n' + t('tipDetail', { lang: f.language, loc: f.loc, cog: f.complexity })
       tip.style.left = Math.min(x + 15, innerWidth - tip.offsetWidth - 10) + 'px'
       tip.style.top = Math.min(y + 16, innerHeight - tip.offsetHeight - 10) + 'px'
     },
@@ -451,7 +485,7 @@ function bootstrap() {
     state({ follow, tour: active }) {
       app.tour = active; setSwitch('tour', active); setSwitch('track', follow === 'on')
       $('track').classList.toggle('paused', follow === 'paused')
-      $('track').title = follow === 'paused' ? '跟随已暂停，按 F 恢复' : follow === 'on' ? '停止跟随 AI (F)' : '跟随 AI (F)'
+      $('track').title = follow === 'paused' ? t('followPaused') : follow === 'on' ? t('followOn') : t('followOff')
       $('follow').checked = follow === 'on'; $('follow').indeterminate = follow === 'paused'
     },
   })
@@ -459,7 +493,8 @@ function bootstrap() {
   wireSearchAndExports(app)
   loadPrefs()
   app.map.configure({ links: $('links').value, names: $('names').checked, ambient: $('ambient').checked, renderer: $('renderer').value })
-  applyTheme(app, false)
+  applyLanguage(app, false)
+  $('notice').textContent = t('parsing')
   const events = new EventSource('/api/events')
   events.onerror = app.tl.disconnect
   events.onmessage = e => app.tl.receive(JSON.parse(e.data))

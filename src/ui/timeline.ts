@@ -1,5 +1,6 @@
 // Git 历史时间轴控制器：无历史时自动隐藏，支持逐帧切换、播放、末帧与实时分离、过期响应丢弃。
 import type { ActivityEvent, CommitFrame } from '../shared/types.ts'
+import { t } from './i18n.ts'
 
 export interface TimelineDeps {
   $: (id: string) => any
@@ -26,7 +27,7 @@ export function createTimeline({ $, get, manual, map, activity, onChange, onTime
   function status() {
     live.classList.toggle('now', targetingLive() && online && watching)
     live.setAttribute('aria-pressed', String(targetingLive()))
-    live.title = !online ? '服务已断开' : !watching ? '未监听，点击刷新' : '回到工作区并刷新'
+    live.title = !online ? t('disconnectedTitle') : !watching ? t('notWatchingTitle') : t('liveTitle')
   }
   function position() {
     const last = Math.max(0, frames.length - 1), h = cursor !== null ? frames[cursor] : undefined
@@ -39,10 +40,10 @@ export function createTimeline({ $, get, manual, map, activity, onChange, onTime
     commit.hidden = !h
     if (h) {
       const stats = h.stats
-      commit.textContent = [h.date?.slice(0, 10), h.short || h.rev.slice(0, 7), (h.count ?? 1) > 1 ? h.count + ' 次提交' : h.author, h.subject].filter(Boolean).join(' · ')
-      commit.title = [commit.textContent, h.merge ? '合并提交' : '', stats && ('新增 ' + stats.added + '  修改 ' + stats.modified + '  删除 ' + stats.deleted + '  重命名 ' + stats.renamed)].filter(Boolean).join('\n')
+      commit.textContent = [h.date?.slice(0, 10), h.short || h.rev.slice(0, 7), (h.count ?? 1) > 1 ? t('commitsCount', { n: h.count! }) : h.author, h.subject].filter(Boolean).join(' · ')
+      commit.title = [commit.textContent, h.merge ? t('mergeCommit') : '', stats && t('commitStats', { a: stats.added, m: stats.modified, d: stats.deleted, r: stats.renamed })].filter(Boolean).join('\n')
     }
-    slider.setAttribute('aria-valuetext', h ? commit.textContent : '实时工作区')
+    slider.setAttribute('aria-valuetext', h ? commit.textContent : t('liveWorkspace'))
     $('prev').disabled = !frames.length || cursor === 0
     $('next').disabled = cursor === null
     status()
@@ -51,7 +52,7 @@ export function createTimeline({ $, get, manual, map, activity, onChange, onTime
     clearTimeout(playTimer)
     playing = on
     icon(play, on ? 'pause' : 'play')
-    play.title = on ? '暂停' : '播放 Git 历史'
+    play.title = t(on ? 'pauseHistory' : 'playHistory')
     onTimelineState?.({ playing: on })
   }
   function cancel() {
@@ -85,7 +86,7 @@ export function createTimeline({ $, get, manual, map, activity, onChange, onTime
     try { await job } finally { requests.delete(job) }
   }
   async function load(index: number | null, id: number) {
-    waitTimer = setTimeout(() => note('正在分析版本…', 0), 450)
+    waitTimer = setTimeout(() => note(t('analyzingRev'), 0), 450)
     try {
       const repo = index === null ? await get('history') : null
       if (id !== version) return
@@ -165,12 +166,12 @@ export function createTimeline({ $, get, manual, map, activity, onChange, onTime
       return
     }
     if (msg.action === 'change' && isLive()) {
-      const id = map.event({ ...msg, action: '变更' })
+      const id = map.event({ ...msg, action: t('changeAction') })
       if (id) onChange?.(id, msg)
     }
     if (cursor === null) return seek(null)
     live.classList.add('dirty')
   }
   position()
-  return { pause, goLive, stepHistory, isLive, receive, disconnect, refresh: () => seek(null) }
+  return { pause, goLive, stepHistory, isLive, receive, disconnect, refresh: () => seek(null), refreshLabels: () => { play.title = t(playing ? 'pauseHistory' : 'playHistory'); position() } }
 }
