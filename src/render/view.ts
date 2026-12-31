@@ -23,17 +23,50 @@ function contains(x,y,poly){
 }
 
 export function city(canvas: any, handlers: any){
-  let ctx=canvas.getContext('2d'),W,H,dpr,plan,data,network,manualTilt=false,towers=[],picked=[],selected,frame
+  const mainCtx=canvas.getContext('2d')
+  let ctx=mainCtx,W,H,dpr,plan,data,network,manualTilt=false,towers=[],picked=[],selected,frame
   let angle=yaw,tilt=pitch,base=1,s=1,cx=0,cy=0,animation=0,hover=null,mouse,svg
+  let cosA=Math.cos(yaw),sinA=Math.sin(yaw),sinT=Math.sin(pitch),cosT=Math.cos(pitch)
   let settings: any={links:'selected',names:true,ambient:true,loupe:false,zMode:false,space:false,cut:1,renderer:'auto',theme:'light'},gpu,useGPU,backend
-  let growthAnim=0,ghosts=[],ambientLastMs=0
+  let growthAnim=0,ghosts=[],ambientLastMs=0,dataVersion=0,frameCostMs=6
+  let lastDash=''
+  let groundCache: { canvas: any; ctx: any; key: string } | null = null
+  let overlayCache: { canvas: any; ctx: any; key: string; trails: any[]; picked: any[] } | null = null
+  let pickedKey='',buildingPicked: any[]=[]
   const ambient=createAmbientWorld()
   const pulses=[],activityGlow=new Map(),growthMarks=new Map()
   const pal=()=>resolvePalette(settings.theme)
-  const project=p=>projectAt(p,tilt)
-  const projectAt=([x,y,z=0],inclination)=>[cx+(x*Math.cos(angle)-y*Math.sin(angle))*s,cy+((x*Math.sin(angle)+y*Math.cos(angle))*Math.sin(inclination)-z*Math.cos(inclination))*s]
-  const viewDepth=([x,y,z=0])=>(x*Math.sin(angle)+y*Math.cos(angle))*Math.cos(tilt)+z*Math.sin(tilt)
-  const depth=b=>b.x*Math.sin(angle)+b.y*Math.cos(angle)
+  const syncTrig=()=>{ cosA=Math.cos(angle); sinA=Math.sin(angle); sinT=Math.sin(tilt); cosT=Math.cos(tilt) }
+  const project=([x,y,z=0]: number[])=>[cx+(x*cosA-y*sinA)*s,cy+((x*sinA+y*cosA)*sinT-z*cosT)*s]
+  const projectAt=([x,y,z=0]: number[],inclination: number)=>[cx+(x*Math.cos(angle)-y*Math.sin(angle))*s,cy+((x*Math.sin(angle)+y*Math.cos(angle))*Math.sin(inclination)-z*Math.cos(inclination))*s]
+  const viewDepth=([x,y,z=0]: number[])=>(x*sinA+y*cosA)*cosT+z*sinT
+  const depth=b=>b.x*sinA+b.y*cosA
+  const setDash=(dash: number[])=>{
+    const key=dash.length?dash.join(','):''
+    if(key!==lastDash){ ctx.setLineDash(dash); lastDash=key }
+  }
+  const makeLayer=()=>{
+    if(typeof document==='undefined'||typeof document.createElement!=='function')return null
+    const c=document.createElement('canvas')
+    const g=c?.getContext?.('2d')
+    if(!g||typeof g.clearRect!=='function'||typeof g.drawImage!=='function')return null
+    return { canvas: c, ctx: g }
+  }
+  const prepLayer=(layerObj: { canvas: any; ctx: any }, w: number, h: number, scale: number)=>{
+    const pw=Math.max(1,Math.round(w*scale)),ph=Math.max(1,Math.round(h*scale))
+    if(layerObj.canvas.width!==pw||layerObj.canvas.height!==ph){
+      layerObj.canvas.width=pw; layerObj.canvas.height=ph
+    }
+    const g=layerObj.ctx
+    if(typeof g.setTransform==='function')g.setTransform(scale,0,0,scale,0,0)
+    g.clearRect(0,0,w,h)
+    g.lineJoin='round'; g.lineCap='round'
+  }
+  const invalidateCaches=()=>{
+    if(groundCache)groundCache.key=''
+    if(overlayCache)overlayCache.key=''
+    pickedKey=''
+  }
   function path(ps: any,fill?: any,stroke?: any,width=1,dash: number[]=[],closed=!!fill,curve=false){
     if(svg){
       const [start,...rest]=ps.map(p=>p.slice(0,2).map(x=>x.toFixed(2)).join(' '))
@@ -47,7 +80,7 @@ export function city(canvas: any, handlers: any){
     else for(let i=1;i<ps.length;i++)ctx.lineTo(ps[i][0],ps[i][1])
     if(closed)ctx.closePath()
     if(fill){ctx.fillStyle=fill;ctx.fill()}
-    if(stroke&&width){ctx.setLineDash(dash);ctx.lineWidth=width;ctx.strokeStyle=stroke;ctx.stroke()}
+    if(stroke&&width){setDash(dash);ctx.lineWidth=width;ctx.strokeStyle=stroke;ctx.stroke()}
   }
   function circle2d(x,y,r,fill,stroke,width=1,dash=[]){
     if(svg){
@@ -57,7 +90,7 @@ export function city(canvas: any, handlers: any){
     ctx.beginPath()
     ctx.arc(x,y,r,0,Math.PI*2)
     if(fill){ctx.fillStyle=fill;ctx.fill()}
-    if(stroke&&width){ctx.setLineDash(dash);ctx.lineWidth=width;ctx.strokeStyle=stroke;ctx.stroke()}
+    if(stroke&&width){setDash(dash);ctx.lineWidth=width;ctx.strokeStyle=stroke;ctx.stroke()}
   }
   function label(t,x,y,color=pal().ink,size=11,strong=500,align='center',bg=pal().labelBg){
     const font=strong+' '+size+'px system-ui, -apple-system, sans-serif'
@@ -66,7 +99,7 @@ export function city(canvas: any, handlers: any){
       svg.push('<text x="'+x.toFixed(2)+'" y="'+y.toFixed(2)+'" fill="'+color+'" text-anchor="'+(align==='center'?'middle':align==='left'?'start':'end')+'" dominant-baseline="central" style="font:'+font+';paint-order:stroke;stroke:'+(bg||'none')+';stroke-width:3.5">'+escape(t)+'</text>')
       return
     }
-    ctx.textAlign=align;ctx.textBaseline='middle';ctx.setLineDash([])
+    ctx.textAlign=align;ctx.textBaseline='middle';setDash([])
     if(bg){ctx.lineWidth=3.5;ctx.strokeStyle=bg;ctx.strokeText(t,x,y)}
     ctx.fillStyle=color;ctx.fillText(t,x,y)
   }
@@ -78,7 +111,7 @@ export function city(canvas: any, handlers: any){
     const l=right?x-5:x+5-width
     if(svg)svg.push('<rect x="'+l.toFixed(2)+'" y="'+(y-7).toFixed(2)+'" rx="3" width="'+width.toFixed(2)+'" height="14" fill="'+p.badgeBg+'" stroke="'+p.badgeStroke+'" stroke-width=".6"/>')
     else{
-      ctx.setLineDash([]);ctx.beginPath();ctx.roundRect(l,y-7,width,14,3)
+      setDash([]);ctx.beginPath();ctx.roundRect(l,y-7,width,14,3)
       ctx.fillStyle=p.badgeBg;ctx.fill()
       ctx.lineWidth=.6;ctx.strokeStyle=p.badgeStroke;ctx.stroke()
     }
@@ -93,9 +126,15 @@ export function city(canvas: any, handlers: any){
     }
   }
   function resize(){
-    W=canvas.clientWidth;H=canvas.clientHeight;dpr=Math.min(2,devicePixelRatio)
-    canvas.width=W*dpr;canvas.height=H*dpr
-    ctx.scale(dpr,dpr);ctx.lineJoin='round';ctx.lineCap='round'
+    W=canvas.clientWidth;H=canvas.clientHeight
+    // 超大视口下适度收敛 DPR 至 1.5，兼顾清晰度与低配设备填充率。
+    const rawDpr=typeof devicePixelRatio==='number'?devicePixelRatio:1
+    dpr=Math.min(W*H>2000000?1.5:2,rawDpr)
+    canvas.width=Math.max(1,Math.round(W*dpr));canvas.height=Math.max(1,Math.round(H*dpr))
+    if(typeof ctx.setTransform==='function')ctx.setTransform(dpr,0,0,dpr,0,0)
+    else ctx.scale(dpr,dpr)
+    ctx.lineJoin='round';ctx.lineCap='round'
+    invalidateCaches()
     fit(false)
   }
   function travel(x,y,scale,animate=true,target=tilt,heading=angle){
@@ -279,6 +318,8 @@ export function city(canvas: any, handlers: any){
       return {...b,...lot,rank:measure({...b,fanIn:consumers.get(b.id)||0}).weight,h:targetH,targetH,fromH,changed}
     })
     ambient.syncCity(plan,towers,data.links)
+    dataVersion++
+    invalidateCaches()
     growthAnim++
     if(initial){
       fit(false)
@@ -329,45 +370,24 @@ export function city(canvas: any, handlers: any){
   function street(b,pad,color,line,width=.7,dash=[]){
     path(corner(b,pad).map(project),color,line,width,dash,true)
   }
-  // Depth-sorted translucent architectural drafting (matches compile_world_pass
-  // DepthEntry painter's algorithm so glass & vellum interiors stay legible).
-  function structure(b,active,baseAlpha=1){
-    const detail=s*b.w<32?0:s*b.w<104?1:2
-    const cut=active?Math.max(1/b.files.length,Math.round(settings.cut*b.files.length)/b.files.length):1
-    const key=[detail,active,cut,settings.theme].join()
-    if(key!==b.key){
-      const ratio=['glass','bauhaus'].includes(family(b.language))?1:.9
-      b.mesh=building({...b,w:b.w*ratio,d:b.d*ratio,selected:active,cut,detail,theme:settings.theme})
-      b.key=key
-    }
-    const local=([x,y,z])=>{
-      const wx=x+b.x,wy=y+b.y
-      const ps=project([wx,wy,z])
-      ps.push(viewDepth([wx,wy,z]))
-      return ps
-    }
+  // 按楼体缓存正交相对投影列表与紧凑位图精灵：视角静止或平移时零重复投影、零排序、单次 drawImage 绘制整楼。
+  function buildBuildingProj(b,active,cut,detail){
+    const projKey=[b.key,s.toFixed(4),angle.toFixed(4),tilt.toFixed(4)].join('|')
+    if(b.proj&&b.proj.key===projKey)return b.proj
     const kind=family(b.language)
     const translucent=kind==='glass'||kind==='bauhaus'||kind==='helix'||kind==='rotunda'||kind==='dome'
-    const faintGlass=kind==='glass'&&!active&&b.h<10&&detail===2
-    if(useGPU){
-      for(const face of b.mesh.faces){
-        const ps=face.p.map(local)
-        const [[x,y],[u,v],[m,n]]=ps
-        if((u-x)*(n-y)-(v-y)*(m-x)<-.0001)continue
-        const hot=hover&&hover.id===b.id&&hover.floor===face.floor
-        const status=b.files[face.floor]?.status
-        const paint=status==='A'?'#67c29995':status==='M'?'#efb45b80':faintGlass?'#dfe8eb40':face.fill
-        gpu.face(ps,hot?'#f6bc81':paint,face.stroke,face.width)
-        if(!svg)picked.push({id:b.id,floor:face.floor,ps})
-      }
-      if(detail===2&&(kind==='glass'||active))gpu.hiddenLines(b.mesh.lines,local,active?.41:.5)
-      for(const line of b.mesh.lines)gpu.stroke(line.p.map(local),line.stroke,line.width)
-      return
+    const back=[],front=[],lineEntries=[]
+    let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity
+    const projectRel=([x,y,z=0])=>{
+      const px=(x*cosA-y*sinA)*s
+      const py=((x*sinA+y*cosA)*sinT-z*cosT)*s
+      const vz=(x*sinA+y*cosA)*cosT+z*sinT
+      if(px<minX)minX=px; if(px>maxX)maxX=px
+      if(py<minY)minY=py; if(py>maxY)maxY=py
+      return [px,py,vz]
     }
-    // Painter pass: partition back & front faces, sort back-to-front by viewDepth.
-    const back=[],front=[]
     for(const face of b.mesh.faces){
-      const ps=face.p.map(local)
+      const ps=face.p.map(projectRel)
       const [[x,y],[u,v],[m,n]]=ps
       const cross=(u-x)*(n-y)-(v-y)*(m-x)
       let avg=0
@@ -379,41 +399,137 @@ export function city(canvas: any, handlers: any){
         front.push({face,ps,z:avg})
       }
     }
-    const lineEntries=b.mesh.lines.map(line=>{
-      const ps=line.p.map(local)
+    for(const line of b.mesh.lines){
+      const ps=line.p.map(projectRel)
       let avg=0
       for(let i=0;i<ps.length;i++)avg+=ps[i][2]
-      return {line,ps,z:avg/ps.length}
-    })
-    const midZ=viewDepth([b.x,b.y,b.h*cut*.5])
+      lineEntries.push({line,ps,z:avg/ps.length})
+    }
+    const midZ=(b.h*cut*.5)*sinT
     back.sort((a,c)=>a.z-c.z)
     front.sort((a,c)=>a.z-c.z)
     lineEntries.sort((a,c)=>a.z-c.z)
+    b.proj={ key: projKey, back, front, lineEntries, midZ, minX, maxX, minY, maxY }
+    return b.proj
+  }
 
-    // 1. Subtle back faces & interior back lines visible through glass/vellum.
-    if(back.length){
+  function paintProjectedBuilding(b,proj,ox,oy,active,detail,baseAlpha,recordPick){
+    const kind=family(b.language)
+    const faintGlass=kind==='glass'&&!active&&b.h<10&&detail===2
+    const drawPoly=(ps,fill,stroke,width)=>{
+      if(svg){
+        const shifted=ps.map(p=>[p[0]+ox,p[1]+oy])
+        path(shifted,fill,stroke,width)
+        return
+      }
+      ctx.beginPath()
+      ctx.moveTo(ps[0][0]+ox,ps[0][1]+oy)
+      for(let i=1;i<ps.length;i++)ctx.lineTo(ps[i][0]+ox,ps[i][1]+oy)
+      if(fill){ ctx.closePath(); ctx.fillStyle=fill; ctx.fill() }
+      if(stroke&&width){
+        setDash([])
+        ctx.lineWidth=width; ctx.strokeStyle=stroke; ctx.stroke()
+      }
+    }
+    if(proj.back.length){
       if(!svg)ctx.globalAlpha=baseAlpha*(active?.28:.18)
-      for(const {face,ps} of back){
-        if(face.fill&&!svg)path(ps,face.fill,null,0)
+      for(const {face,ps} of proj.back){
+        if(face.fill&&!svg)drawPoly(ps,face.fill,null,0)
       }
       if(!svg)ctx.globalAlpha=baseAlpha*(active?.34:.22)
-      for(const {line,ps,z} of lineEntries){
-        if(z<midZ&&!svg)path(ps,null,line.stroke,line.width*.75)
+      for(const {line,ps,z} of proj.lineEntries){
+        if(z<proj.midZ&&!svg)drawPoly(ps,null,line.stroke,line.width*.75)
       }
       if(!svg)ctx.globalAlpha=baseAlpha
     }
-    // 2. Front faces sorted back-to-front.
-    for(const {face,ps} of front){
+    for(const {face,ps} of proj.front){
       const hot=hover&&hover.id===b.id&&hover.floor===face.floor
       const status=b.files[face.floor]?.status
       const paint=status==='A'?'#67c29995':status==='M'?'#efb45b80':faintGlass?'#dfe8eb38':face.fill
-      path(ps,hot?'#f6bc81':paint,face.stroke,face.width)
-      if(!svg)picked.push({id:b.id,floor:face.floor,ps})
+      drawPoly(ps,hot?'#f6bc81':paint,face.stroke,face.width)
+      if(recordPick){
+        const baseVz=(b.x*sinA+b.y*cosA)*cosT
+        buildingPicked.push({id:b.id,floor:face.floor,ps:ps.map(p=>[p[0]+ox,p[1]+oy,p[2]+baseVz])})
+      }
     }
-    // 3. Crisp architectural ink lines on top.
-    for(const {line,ps} of lineEntries){
-      path(ps,null,line.stroke,line.width)
+    for(const {line,ps} of proj.lineEntries){
+      drawPoly(ps,null,line.stroke,line.width)
     }
+  }
+
+  function structure(b,active,baseAlpha=1,recordPick=false){
+    const detail=s*b.w<32?0:s*b.w<104?1:2
+    const cut=active?Math.max(1/b.files.length,Math.round(settings.cut*b.files.length)/b.files.length):1
+    const key=[detail,active,cut,settings.theme].join()
+    if(key!==b.key){
+      const ratio=['glass','bauhaus'].includes(family(b.language))?1:.9
+      b.mesh=building({...b,w:b.w*ratio,d:b.d*ratio,selected:active,cut,detail,theme:settings.theme})
+      b.key=key
+      b.proj=null
+      b.sprite=null
+    }
+    if(useGPU){
+      const local=([x,y,z])=>{
+        const wx=x+b.x,wy=y+b.y
+        const ps=project([wx,wy,z])
+        ps.push(viewDepth([wx,wy,z]))
+        return ps
+      }
+      const kind=family(b.language)
+      const faintGlass=kind==='glass'&&!active&&b.h<10&&detail===2
+      for(const face of b.mesh.faces){
+        const ps=face.p.map(local)
+        const [[x,y],[u,v],[m,n]]=ps
+        if((u-x)*(n-y)-(v-y)*(m-x)<-.0001)continue
+        const hot=hover&&hover.id===b.id&&hover.floor===face.floor
+        const status=b.files[face.floor]?.status
+        const paint=status==='A'?'#67c29995':status==='M'?'#efb45b80':faintGlass?'#dfe8eb40':face.fill
+        gpu.face(ps,hot?'#f6bc81':paint,face.stroke,face.width)
+        if(recordPick)buildingPicked.push({id:b.id,floor:face.floor,ps})
+      }
+      if(detail===2&&(kind==='glass'||active))gpu.hiddenLines(b.mesh.lines,local,active?.41:.5)
+      for(const line of b.mesh.lines)gpu.stroke(line.p.map(local),line.stroke,line.width)
+      return
+    }
+    const proj=buildBuildingProj(b,active,cut,detail)
+    const [ox,oy]=project([b.x,b.y,0])
+    const isHovered=!!(hover&&hover.id===b.id)
+    const sw=Math.ceil(proj.maxX-proj.minX+6)
+    const sh=Math.ceil(proj.maxY-proj.minY+6)
+    const canSprite=!svg&&!active&&!isHovered&&!b.changed&&Number.isFinite(sw)&&sw>1&&sh>1&&sw*dpr<=360&&sh*dpr<=480
+    if(canSprite){
+      const sprKey=proj.key+'|'+dpr+'|'+baseAlpha.toFixed(2)
+      if(!b.sprite||b.sprite.key!==sprKey){
+        const layerObj=b.sprite?{canvas:b.sprite.canvas,ctx:b.sprite.ctx}:makeLayer()
+        if(layerObj){
+          prepLayer(layerObj,sw,sh,dpr)
+          const prevCtx=ctx,prevDash=lastDash
+          try{
+            ctx=layerObj.ctx; lastDash=''
+            ctx.globalAlpha=baseAlpha
+            paintProjectedBuilding(b,proj,-proj.minX+3,-proj.minY+3,false,detail,baseAlpha,false)
+            ctx.globalAlpha=1
+          }finally{
+            ctx=prevCtx; lastDash=prevDash
+          }
+          b.sprite={ key: sprKey, canvas: layerObj.canvas, ctx: layerObj.ctx, dx: proj.minX-3, dy: proj.minY-3, w: sw, h: sh }
+        }
+      }
+      if(b.sprite){
+        const prevAlpha=ctx.globalAlpha
+        ctx.globalAlpha=1
+        ctx.drawImage(b.sprite.canvas,ox+b.sprite.dx,oy+b.sprite.dy,b.sprite.w,b.sprite.h)
+        ctx.globalAlpha=prevAlpha
+        if(recordPick){
+          const baseVz=(b.x*sinA+b.y*cosA)*cosT
+          for(const {face,ps} of proj.front){
+            buildingPicked.push({id:b.id,floor:face.floor,ps:ps.map(p=>[p[0]+ox,p[1]+oy,p[2]+baseVz])})
+          }
+        }
+        return
+      }
+    }
+    paintProjectedBuilding(b,proj,ox,oy,active,detail,baseAlpha,recordPick)
   }
   const tone=b=>['A','S'].includes(b.score.grade)?pal().selectGood:pal().selectWarn
   function selection(b){
@@ -651,21 +767,6 @@ export function city(canvas: any, handlers: any){
         if(s>12)personAt(pl.x-radius*.88,pl.y-radius*.25,s)
       }
     }
-    // Render shrinking/fading removed buildings during Git history transitions.
-    if(!svg&&ghosts.length){
-      const sortedGhosts=ghosts.slice().sort((a,b)=>depth(a)-depth(b))
-      for(const g of sortedGhosts){
-        const ga=clamp((g.alpha??1)*(active?.45:.72),0,1)
-        if(ga<=.02)continue
-        ctx.save()
-        ctx.globalAlpha=ga
-        structure(g,false,ga)
-        const baseRing=corner(g,.16).map(project)
-        path(baseRing,null,p.cycle+'88',.8,[3,3],true)
-        ctx.restore()
-      }
-      ctx.globalAlpha=1
-    }
     for(const b of ordered){
       const [x,y]=project([b.x,b.y])
       const r=(b.w+b.d)*s
@@ -819,27 +920,15 @@ export function city(canvas: any, handlers: any){
     }
   }
   function draw(){
+    const frameStart=performance.now()
+    syncTrig()
+    lastDash=''
     const p=pal()
-    if(!svg){ctx.fillStyle=p.canvas;ctx.fillRect(0,0,W,H);picked=[]}
+    if(!svg){ctx.fillStyle=p.canvas;ctx.fillRect(0,0,W,H)}
     if(!data)return
     const ordered=towers.slice().sort((a,b)=>depth(a)-depth(b))
     const byId=new Map(ordered.map(b=>[b.id,b]))
     const active=byId.get(selected)
-    // Render shrinking/fading removed buildings during Git history transitions.
-    if(!svg&&ghosts.length){
-      const sortedGhosts=ghosts.slice().sort((a,b)=>depth(a)-depth(b))
-      for(const g of sortedGhosts){
-        const ga=clamp((g.alpha??1)*(active?.45:.72),0,1)
-        if(ga<=.02)continue
-        ctx.save()
-        ctx.globalAlpha=ga
-        structure(g,false,ga)
-        const baseRing=corner(g,.16).map(project)
-        path(baseRing,null,p.cycle+'88',.8,[3,3],true)
-        ctx.restore()
-      }
-      ctx.globalAlpha=1
-    }
     for(const b of ordered){
       const cut=b===active?Math.max(1/b.files.length,Math.round(settings.cut*b.files.length)/b.files.length):1
       b.roof=project([b.x,b.y,b.h*cut])
@@ -860,7 +949,7 @@ export function city(canvas: any, handlers: any){
       const engine=useGPU?'WebGL 2':'Painter 2D'
       if(backend!==engine)handlers.backend?.(backend=engine)
     }
-    const nowStep=performance.now()
+    const nowStep=frameStart
     if(!svg&&settings.ambient&&!reducedMotion()){
       const dtSec=ambientLastMs?Math.min(.12,Math.max(0,(nowStep-ambientLastMs)/1000)):.016
       ambientLastMs=nowStep
@@ -868,11 +957,8 @@ export function city(canvas: any, handlers: any){
     }else if(!svg){
       ambientLastMs=nowStep
     }
-    ground(ordered,active)
-    if(!svg&&settings.ambient&&ambient.aircraft.length){
-      for(const craft of ambient.aircraft)drawAircraftShadow(craft)
-    }
-    if(settings.links==='selected'){
+    const drawConduits=()=>{
+      if(settings.links!=='selected')return
       const key=selected||hover?.id
       const depthLabels=[]
       for(const e of network.conduits){
@@ -894,7 +980,40 @@ export function city(canvas: any, handlers: any){
         }
       }
     }
-    // Render shrinking/fading removed buildings during Git history transitions.
+    const poseSig=[cx.toFixed(2),cy.toFixed(2),s.toFixed(4),angle.toFixed(4),tilt.toFixed(4),W,H,dpr,dataVersion].join('|')
+    const hasGrowth=ghosts.length>0||towers.some(b=>b.changed)
+    const gKey=poseSig+'|'+settings.theme+'|'+(selected||'')+'|'+(hover?.id||'')+'|'+settings.cut+'|'+settings.links+'|'+(settings.names?1:0)+'|'+(settings.ambient?1:0)
+    if(!svg&&!hasGrowth){
+      if(!groundCache){
+        const l=makeLayer()
+        if(l)groundCache={ canvas: l.canvas, ctx: l.ctx, key: '' }
+      }
+      if(groundCache){
+        if(groundCache.key!==gKey){
+          prepLayer(groundCache,W,H,dpr)
+          const prevCtx=ctx,prevDash=lastDash
+          try{
+            ctx=groundCache.ctx; lastDash=''
+            ground(ordered,active)
+            drawConduits()
+          }finally{
+            ctx=prevCtx; lastDash=prevDash
+          }
+          groundCache.key=gKey
+        }
+        ctx.drawImage(groundCache.canvas,0,0,W,H)
+      }else{
+        ground(ordered,active)
+        drawConduits()
+      }
+    }else{
+      ground(ordered,active)
+      drawConduits()
+    }
+    if(!svg&&settings.ambient&&ambient.aircraft.length){
+      for(const craft of ambient.aircraft)drawAircraftShadow(craft)
+    }
+    // Render shrinking/fading removed buildings during Git history transitions (single pass).
     if(!svg&&ghosts.length){
       const sortedGhosts=ghosts.slice().sort((a,b)=>depth(a)-depth(b))
       for(const g of sortedGhosts){
@@ -902,7 +1021,7 @@ export function city(canvas: any, handlers: any){
         if(ga<=.02)continue
         ctx.save()
         ctx.globalAlpha=ga
-        structure(g,false,ga)
+        structure(g,false,ga,false)
         const baseRing=corner(g,.16).map(project)
         path(baseRing,null,p.cycle+'88',.8,[3,3],true)
         ctx.restore()
@@ -913,8 +1032,8 @@ export function city(canvas: any, handlers: any){
     const actorDepth=(item: any)=>{
       const baseD=depth(item)
       if(item.portal&&item.phase!=='travel'){
-        const faceFacing=item.portal.outX*Math.sin(angle)+item.portal.outY*Math.cos(angle)
-        const bDepth=item.portal.bx*Math.sin(angle)+item.portal.by*Math.cos(angle)
+        const faceFacing=item.portal.outX*sinA+item.portal.outY*cosA
+        const bDepth=item.portal.bx*sinA+item.portal.by*cosA
         return faceFacing>0?Math.max(baseD,bDepth+.002):Math.min(baseD,bDepth-.002)
       }
       return baseD
@@ -930,6 +1049,9 @@ export function city(canvas: any, handlers: any){
       if(a.kind==='ped')drawPedestrian(a.item,s)
       else drawVehicle(a.item)
     }
+    const curPickKey=poseSig+'|'+(selected||'')+'|'+settings.cut
+    const recordPick=!svg&&(curPickKey!==pickedKey||hasGrowth)
+    if(recordPick)buildingPicked=[]
     for(const b of ordered){
       const bd=depth(b)
       while(actorIdx<streetActors.length&&streetActors[actorIdx].d<bd){
@@ -945,7 +1067,7 @@ export function city(canvas: any, handlers: any){
         else if(useGPU)gpu.opacity(opacity)
         else ctx.globalAlpha=opacity
       }
-      structure(b,false,opacity)
+      structure(b,false,opacity,recordPick)
       if(active&&svg)svg.push('</g>')
     }
     while(actorIdx<streetActors.length){
@@ -954,97 +1076,135 @@ export function city(canvas: any, handlers: any){
     if(active){
       if(!svg)ctx.globalAlpha=1
       if(useGPU)gpu.focus()
-      structure(active,true,1)
+      structure(active,true,1,recordPick)
     }
+    if(recordPick)pickedKey=curPickKey
     if(useGPU)gpu.finish(ctx,W,H)
     if(!svg)ctx.globalAlpha=1
-    const hovered=hover&&hover.id!==selected&&byId.get(hover.id)
-    if(hovered)hoverOutline(hovered)
-    if(active)selection(active)
-    connections(byId)
-    if(!svg&&settings.ambient&&ambient.aircraft.length){
-      for(const craft of ambient.aircraft)drawAircraftSky(craft)
-    }
-    // Prominent concentric red CycleHubMarker nestled above selected cyclic building (s1_L71.jpg).
-    let activeHubY=null
-    if(active&&active.cycle.length&&settings.links!=='none'){
-      const [rx,ry]=active.roof
-      const hubY=ry-(active.w+active.d)*s*.035-6
-      if(hubY>48){cycleHub(rx,hubY,active.cycle.length,true);activeHubY=hubY}
-    }
-    if(settings.names&&!active){
-      const leaders=ordered.filter(b=>b.roof[0]>0&&b.roof[0]<W&&b.roof[1]>58&&b.roof[1]<H)
-        .sort((a,b)=>b.rank-a.rank||b.h-a.h).slice(0,3)
-        .sort((a,b)=>b.cycle.length-a.cycle.length||b.loc-a.loc)
-      const top=Math.min(...leaders.map(b=>b.roof[1]))
-      const marked=new Set()
-      if(settings.links!=='none')for(const b of leaders){
-        if(!b.cycle.length||marked.has(b.cycle))continue
-        marked.add(b.cycle)
-        const members=b.cycle.map(id=>byId.get(id)).filter(Boolean)
-        if(!members.length)continue
-        const x=members.reduce((a,t)=>a+t.roof[0],0)/members.length
-        const y=Math.min(...members.map(t=>t.roof[1]))-14
-        if(y>58)cycleHub(x,y,members.length,false)
+    const drawStaticOverlay=(collectPicked: any[])=>{
+      const hovered=hover&&hover.id!==selected&&byId.get(hover.id)
+      if(hovered)hoverOutline(hovered)
+      if(active)selection(active)
+      connections(byId)
+      // Prominent concentric red CycleHubMarker nestled above selected cyclic building (s1_L71.jpg).
+      let activeHubY=null
+      if(active&&active.cycle.length&&settings.links!=='none'){
+        const [rx,ry]=active.roof
+        const hubY=ry-(active.w+active.d)*s*.035-6
+        if(hubY>48){cycleHub(rx,hubY,active.cycle.length,true);activeHubY=hubY}
       }
-      leaders.forEach((b,i)=>{
-        const [x,y]=b.roof
-        const parts=(b.path||b.id).split('/').filter(pt=>!/^(services|packages|apps|src|features|sources|libsrc)$/i.test(pt))
-        const name=b.name==='.'?handlers.name():parts.slice(-2).join('/')||b.name
-        const title=name+(b.split?' · '+b.language:'')
-        const w=Math.min(W*.45,(ctx.measureText?(ctx.font='700 10px system-ui',ctx.measureText(title).width):title.length*6)*.5+5)
-        const u=clamp(x,w+4,W-w-4),v=Math.max(64,top-82)+i*22
-        if(v>y-7)return
-        path([[x,y],[x,v],[u-w,v],[u+w,v]],null,p.line+'bb',.58)
-        diamond(x,y,2.5,p.selectWarn)
-        label(title,u,v-7,p.ink,10,700)
-      })
-    }
-    const focusTarget=active||hovered
-    if(focusTarget){
-      const b=focusTarget,[x,y]=b.roof,n=b.files.length
-      const name=b.name==='.'?handlers.name():b.name
-      const title=name+' · '+b.score.grade+' '+b.score.aai+' · '+n+'F'
-      const clearance=clamp((b.h/Math.hypot(b.w,b.d)-1.65)*18,0,26)
-      const anchorY=activeHubY!==null&&b===active?Math.min(y-(b.w+b.d)*s*.139,activeHubY-24):y-(b.w+b.d)*s*.139
-      const top=Math.max(48,Math.min(y-(b.w+b.d)*s*.139-27-clearance,anchorY-20))
-      const left=clamp(x+36,12,Math.max(16,W-title.length*7-16))
-      path([[x,anchorY],[left-17,top],[left-5,top]],null,tone(b),.9)
-      badge(title,left,top,tone(b),750)
-      if(!active&&b.cycle.length&&settings.links!=='none')label('CYC ×'+b.cycle.length,left,top-16,p.cycleDeep,9,650,'left')
-    }
-    const occupied=[]
-    const candidates=active?[active]:settings.names?ordered.filter(b=>b.h*s>210&&b.w*s>60&&b.roof[0]>0&&b.roof[0]<W&&b.roof[1]<H-100)
-      .sort((a,b)=>b.h-a.h).slice(0,4):[]
-    for(const b of candidates){
-      const n=b.files.length
-      if(s*b.h>85){
-        const count=Math.max(1,Math.round(n*(active?settings.cut:1))),height=s*b.h*Math.cos(tilt)/n
-        const ends=corner(b).map(project).sort((a,b)=>a[0]-b[0])
-        const right=W-ends[3][0]>175||ends[0][0]<170
-        const [u]=right?ends[3]:ends[0],dir=right?1:-1
-        const anchor=u+dir*34
-        const limit=clamp(Math.ceil(height*count/80),1,6)
-        const rows=fileOrder(b.files.slice(0,count)).slice(0,limit)
-        rows.forEach(({file,i},index)=>{
-          const center=project([b.x,b.y,.45*b.h*count/n])
-          const row=center[1]+height*count*1.015*(index-(rows.length-1)/2)/(rows.length+1)-(index===0&&rows.length>1?6:0)
-          if(row<0||row>H)return
-          const text=file.path.split('/').pop()+' · '+file.loc+'L'
-          const width=(ctx.measureText?(ctx.font='500 9.3px system-ui, sans-serif',ctx.measureText(text).width):text.length*6.1)+10
-          const x0=right?anchor-5:anchor-width+5
-          if(!active&&(x0<0||x0+width>W||row<60||row>H-82||
-            occupied.some(([l,r,y])=>x0<r+6&&x0+width>l-6&&Math.abs(row-y)<21)))return
-          occupied.push([x0,x0+width,row])
-          const box=[[x0,row-9],[x0+width,row-9],[x0+width,row+9],[x0,row+9]]
-          const pin=u-dir*21
-          path([[center[0]+dir*24,row+4],[pin,row]],null,p.muted+'99',.54,[3,3])
-          path([[pin,row],[anchor-dir*5,row]],null,p.line+'b8',.61)
-          diamond(pin,row,2.75,p.muted+'b0')
-          badge(text,anchor,row,hover?.floor===i&&hover.id===b.id?p.selectWarn:p.ink,500,right)
-          if(!svg)picked.push({id:b.id,floor:i,ps:box,file:file.path})
+      if(settings.names&&!active){
+        const leaders=ordered.filter(b=>b.roof[0]>0&&b.roof[0]<W&&b.roof[1]>58&&b.roof[1]<H)
+          .sort((a,b)=>b.rank-a.rank||b.h-a.h).slice(0,3)
+          .sort((a,b)=>b.cycle.length-a.cycle.length||b.loc-a.loc)
+        const top=Math.min(...leaders.map(b=>b.roof[1]))
+        const marked=new Set()
+        if(settings.links!=='none')for(const b of leaders){
+          if(!b.cycle.length||marked.has(b.cycle))continue
+          marked.add(b.cycle)
+          const members=b.cycle.map(id=>byId.get(id)).filter(Boolean)
+          if(!members.length)continue
+          const x=members.reduce((a,t)=>a+t.roof[0],0)/members.length
+          const y=Math.min(...members.map(t=>t.roof[1]))-14
+          if(y>58)cycleHub(x,y,members.length,false)
+        }
+        leaders.forEach((b,i)=>{
+          const [x,y]=b.roof
+          const parts=(b.path||b.id).split('/').filter(pt=>!/^(services|packages|apps|src|features|sources|libsrc)$/i.test(pt))
+          const name=b.name==='.'?handlers.name():parts.slice(-2).join('/')||b.name
+          const title=name+(b.split?' · '+b.language:'')
+          const w=Math.min(W*.45,(ctx.measureText?(ctx.font='700 10px system-ui',ctx.measureText(title).width):title.length*6)*.5+5)
+          const u=clamp(x,w+4,W-w-4),v=Math.max(64,top-82)+i*22
+          if(v>y-7)return
+          path([[x,y],[x,v],[u-w,v],[u+w,v]],null,p.line+'bb',.58)
+          diamond(x,y,2.5,p.selectWarn)
+          label(title,u,v-7,p.ink,10,700)
         })
       }
+      const focusTarget=active||hovered
+      if(focusTarget){
+        const b=focusTarget,[x,y]=b.roof,n=b.files.length
+        const name=b.name==='.'?handlers.name():b.name
+        const title=name+' · '+b.score.grade+' '+b.score.aai+' · '+n+'F'
+        const clearance=clamp((b.h/Math.hypot(b.w,b.d)-1.65)*18,0,26)
+        const anchorY=activeHubY!==null&&b===active?Math.min(y-(b.w+b.d)*s*.139,activeHubY-24):y-(b.w+b.d)*s*.139
+        const top=Math.max(48,Math.min(y-(b.w+b.d)*s*.139-27-clearance,anchorY-20))
+        const left=clamp(x+36,12,Math.max(16,W-title.length*7-16))
+        path([[x,anchorY],[left-17,top],[left-5,top]],null,tone(b),.9)
+        badge(title,left,top,tone(b),750)
+        if(!active&&b.cycle.length&&settings.links!=='none')label('CYC ×'+b.cycle.length,left,top-16,p.cycleDeep,9,650,'left')
+      }
+      const occupied=[]
+      const candidates=active?[active]:settings.names?ordered.filter(b=>b.h*s>210&&b.w*s>60&&b.roof[0]>0&&b.roof[0]<W&&b.roof[1]<H-100)
+        .sort((a,b)=>b.h-a.h).slice(0,4):[]
+      for(const b of candidates){
+        const n=b.files.length
+        if(s*b.h>85){
+          const count=Math.max(1,Math.round(n*(active?settings.cut:1))),height=s*b.h*cosT/n
+          const ends=corner(b).map(project).sort((a,b)=>a[0]-b[0])
+          const right=W-ends[3][0]>175||ends[0][0]<170
+          const [u]=right?ends[3]:ends[0],dir=right?1:-1
+          const anchor=u+dir*34
+          const limit=clamp(Math.ceil(height*count/80),1,6)
+          const rows=fileOrder(b.files.slice(0,count)).slice(0,limit)
+          rows.forEach(({file,i},index)=>{
+            const center=project([b.x,b.y,.45*b.h*count/n])
+            const row=center[1]+height*count*1.015*(index-(rows.length-1)/2)/(rows.length+1)-(index===0&&rows.length>1?6:0)
+            if(row<0||row>H)return
+            const text=file.path.split('/').pop()+' · '+file.loc+'L'
+            const width=(ctx.measureText?(ctx.font='500 9.3px system-ui, sans-serif',ctx.measureText(text).width):text.length*6.1)+10
+            const x0=right?anchor-5:anchor-width+5
+            if(!active&&(x0<0||x0+width>W||row<60||row>H-82||
+              occupied.some(([l,r,y])=>x0<r+6&&x0+width>l-6&&Math.abs(row-y)<21)))return
+            occupied.push([x0,x0+width,row])
+            const box=[[x0,row-9],[x0+width,row-9],[x0+width,row+9],[x0,row+9]]
+            const pin=u-dir*21
+            path([[center[0]+dir*24,row+4],[pin,row]],null,p.muted+'99',.54,[3,3])
+            path([[pin,row],[anchor-dir*5,row]],null,p.line+'b8',.61)
+            diamond(pin,row,2.75,p.muted+'b0')
+            badge(text,anchor,row,hover?.floor===i&&hover.id===b.id?p.selectWarn:p.ink,500,right)
+            if(!svg)collectPicked.push({id:b.id,floor:i,ps:box,file:file.path})
+          })
+        }
+      }
+    }
+    const oKey=gKey+'|'+(hover?.floor??'')
+    if(!svg&&!hasGrowth){
+      if(!overlayCache){
+        const l=makeLayer()
+        if(l)overlayCache={ canvas: l.canvas, ctx: l.ctx, key: '', trails: [], picked: [] }
+      }
+      if(overlayCache){
+        if(overlayCache.key!==oKey){
+          prepLayer(overlayCache,W,H,dpr)
+          const oPicked: any[]=[]
+          const prevCtx=ctx,prevDash=lastDash
+          try{
+            ctx=overlayCache.ctx; lastDash=''
+            drawStaticOverlay(oPicked)
+          }finally{
+            ctx=prevCtx; lastDash=prevDash
+          }
+          overlayCache.key=oKey
+          overlayCache.trails=trails
+          overlayCache.picked=oPicked
+        }else{
+          trails=overlayCache.trails
+        }
+        ctx.drawImage(overlayCache.canvas,0,0,W,H)
+        picked=overlayCache.picked.length?buildingPicked.concat(overlayCache.picked):buildingPicked
+      }else{
+        const oPicked: any[]=[]
+        drawStaticOverlay(oPicked)
+        picked=oPicked.length?buildingPicked.concat(oPicked):buildingPicked
+      }
+    }else{
+      const oPicked: any[]=[]
+      drawStaticOverlay(oPicked)
+      if(!svg)picked=oPicked.length?buildingPicked.concat(oPicked):buildingPicked
+    }
+    if(!svg&&settings.ambient&&ambient.aircraft.length){
+      for(const craft of ambient.aircraft)drawAircraftSky(craft)
     }
     if(svg){flows(0);return}
     clearTimeout(idle)
@@ -1219,15 +1379,17 @@ export function city(canvas: any, handlers: any){
       badge('2.0×',x-14,y-r-8,p.ink,700,true)
       if(settings.zMode)badge('Enter 飞入 · 松开退出',x-52,y+r+12,p.selectWarn,650,true)
     }
-    // Unified animation scheduling: 60fps when VFX/growth active, gentle ~28fps when ambient life is active,
-    // lightweight cached-layer trails when ambient is disabled.
+    // 自适应帧率调度：实时动效/生长时 60fps；常态配景根据实际单帧耗时动态调节间隔，保证低配机永不卡顿。
+    const cost=performance.now()-frameStart
+    frameCostMs=frameCostMs*.82+cost*.18
     if(hasLiveAnim||ghosts.length){
       if(trails.length&&!settings.loupe)flows(nowMs)
       if(!reducedMotion()&&!(typeof document!=='undefined'&&document.hidden))repaint()
     }else if(settings.ambient&&!reducedMotion()&&towers.length){
       if(trails.length&&!settings.loupe)flows(nowMs)
       const hidden=typeof document!=='undefined'&&document.hidden
-      idle=setTimeout(()=>{ if(!frame&&typeof requestAnimationFrame==='function')repaint() },hidden?500:36)
+      const ambientInterval=hidden?500:frameCostMs>14?Math.min(90,Math.round(frameCostMs*2.8)):36
+      idle=setTimeout(()=>{ if(!frame&&typeof requestAnimationFrame==='function')repaint() },ambientInterval)
       ;(idle as any)?.unref?.()
     }else if(trails.length&&!settings.loupe&&!reducedMotion()){
       layer??=document.createElement('canvas')

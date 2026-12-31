@@ -284,6 +284,43 @@ function hashPair(a: string, b: string): number {
   return h >>> 0
 }
 
+interface ObstacleGrid {
+  cell: number
+  cells: Map<number, BuildingObstacle[]>
+}
+
+const OBSTACLE_GRID_CACHE = new WeakMap<readonly BuildingObstacle[], ObstacleGrid>()
+
+function gridKey(cx: number, cy: number): number {
+  return ((cx + 32768) << 16) | ((cy + 32768) & 0xffff)
+}
+
+function getObstacleGrid(obstacles: readonly BuildingObstacle[]): ObstacleGrid | null {
+  if (obstacles.length < 24) return null
+  let grid = OBSTACLE_GRID_CACHE.get(obstacles)
+  if (grid) return grid
+  const cell = 8
+  const cells = new Map<number, BuildingObstacle[]>()
+  for (let i = 0; i < obstacles.length; i++) {
+    const o = obstacles[i]
+    const x0 = Math.floor((o.minX - 0.5) / cell)
+    const x1 = Math.floor((o.maxX + 0.5) / cell)
+    const y0 = Math.floor((o.minY - 0.5) / cell)
+    const y1 = Math.floor((o.maxY + 0.5) / cell)
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cy = y0; cy <= y1; cy++) {
+        const k = gridKey(cx, cy)
+        let bucket = cells.get(k)
+        if (!bucket) { bucket = []; cells.set(k, bucket) }
+        bucket.push(o)
+      }
+    }
+  }
+  grid = { cell, cells }
+  OBSTACLE_GRID_CACHE.set(obstacles, grid)
+  return grid
+}
+
 export function pointInObstacle(
   x: number,
   y: number,
@@ -291,12 +328,50 @@ export function pointInObstacle(
   pad = 0,
   excludeBuildingId?: string
 ): boolean {
+  const grid = pad <= 0.5 ? getObstacleGrid(obstacles) : null
+  if (grid) {
+    const bucket = grid.cells.get(gridKey(Math.floor(x / grid.cell), Math.floor(y / grid.cell)))
+    if (!bucket) return false
+    for (let i = 0; i < bucket.length; i++) {
+      const o = bucket[i]
+      if (excludeBuildingId && o.id === excludeBuildingId) continue
+      if (x >= o.minX - pad && x <= o.maxX + pad && y >= o.minY - pad && y <= o.maxY + pad) return true
+    }
+    return false
+  }
   for (let i = 0; i < obstacles.length; i++) {
     const o = obstacles[i]
     if (excludeBuildingId && o.id === excludeBuildingId) continue
     if (x >= o.minX - pad && x <= o.maxX + pad && y >= o.minY - pad && y <= o.maxY + pad) return true
   }
   return false
+}
+
+function segmentHitsSingleObstacle(
+  ax: number,
+  ay: number,
+  dx: number,
+  dy: number,
+  segMinX: number,
+  segMaxX: number,
+  segMinY: number,
+  segMaxY: number,
+  o: BuildingObstacle,
+  pad: number
+): boolean {
+  const minX = o.minX - pad, maxX = o.maxX + pad
+  if (segMaxX < minX || segMinX > maxX) return false
+  const minY = o.minY - pad, maxY = o.maxY + pad
+  if (segMaxY < minY || segMinY > maxY) return false
+  let t0 = 0, t1 = 1
+  const clip = (p: number, q: number) => {
+    if (Math.abs(p) < 1e-9) return q >= 0
+    const r = q / p
+    if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r }
+    else { if (r < t0) return false; if (r < t1) t1 = r }
+    return true
+  }
+  return clip(-dx, ax - minX) && clip(dx, maxX - ax) && clip(-dy, ay - minY) && clip(dy, maxY - ay) && t0 <= t1
 }
 
 export function segmentHitsObstacle(
@@ -309,22 +384,31 @@ export function segmentHitsObstacle(
   excludeBuildingId?: string
 ): boolean {
   const dx = bx - ax, dy = by - ay
+  const segMinX = ax < bx ? ax : bx, segMaxX = ax > bx ? ax : bx
+  const segMinY = ay < by ? ay : by, segMaxY = ay > by ? ay : by
+  const grid = pad <= 0.5 ? getObstacleGrid(obstacles) : null
+  if (grid) {
+    const x0 = Math.floor(segMinX / grid.cell)
+    const x1 = Math.floor(segMaxX / grid.cell)
+    const y0 = Math.floor(segMinY / grid.cell)
+    const y1 = Math.floor(segMaxY / grid.cell)
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cy = y0; cy <= y1; cy++) {
+        const bucket = grid.cells.get(gridKey(cx, cy))
+        if (!bucket) continue
+        for (let i = 0; i < bucket.length; i++) {
+          const o = bucket[i]
+          if (excludeBuildingId && o.id === excludeBuildingId) continue
+          if (segmentHitsSingleObstacle(ax, ay, dx, dy, segMinX, segMaxX, segMinY, segMaxY, o, pad)) return true
+        }
+      }
+    }
+    return false
+  }
   for (let i = 0; i < obstacles.length; i++) {
     const o = obstacles[i]
     if (excludeBuildingId && o.id === excludeBuildingId) continue
-    const minX = o.minX - pad, maxX = o.maxX + pad
-    const minY = o.minY - pad, maxY = o.maxY + pad
-    let t0 = 0, t1 = 1
-    const clip = (p: number, q: number) => {
-      if (Math.abs(p) < 1e-9) return q >= 0
-      const r = q / p
-      if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r }
-      else { if (r < t0) return false; if (r < t1) t1 = r }
-      return true
-    }
-    if (clip(-dx, ax - minX) && clip(dx, maxX - ax) && clip(-dy, ay - minY) && clip(dy, maxY - ay)) {
-      if (t0 <= t1) return true
-    }
+    if (segmentHitsSingleObstacle(ax, ay, dx, dy, segMinX, segMaxX, segMinY, segMaxY, o, pad)) return true
   }
   return false
 }
@@ -874,8 +958,14 @@ function computeOrthogonalConnectors(
       }
     }
 
-    // 2b. 若仍有被建筑遮挡的远距孤岛，尝试沿街区外环空廊走 Z 型双拐角正交连接。
+    // 2b. 若仍有被建筑遮挡的远距孤岛，仅对未打通的近邻点对沿最近的街区空廊试探 Z 型双拐角正交连接。
     if (round >= 1) {
+      const bestPairLen = new Map<string, number>()
+      for (const c of cands) {
+        const pk = c.ca < c.cb ? c.ca + ':' + c.cb : c.cb + ':' + c.ca
+        const prev = bestPairLen.get(pk)
+        if (prev === undefined || c.len < prev) bestPairLen.set(pk, c.len)
+      }
       for (let i = 0; i < g.pts.length; i++) {
         const a = g.pts[i], ca = g.compOf[i]
         for (let j = i + 1; j < g.pts.length; j++) {
@@ -883,18 +973,32 @@ function computeOrthogonalConnectors(
           if (ca === cb) continue
           const baseDist = Math.abs(a.x - b.x) + Math.abs(a.y - b.y)
           if (baseDist > 28) continue
-          for (const my of ys) {
+          const pk = ca < cb ? ca + ':' + cb : cb + ':' + ca
+          const cap = Math.min(baseDist + 14, bestPairLen.get(pk) ?? Infinity)
+          const midY = (a.y + b.y) * 0.5
+          let checkedY = 0
+          for (let yi = 0; yi < ys.length && checkedY < 10; yi++) {
+            const my = ys[yi]
+            if (Math.abs(my - midY) > 10) continue
             const len = Math.abs(a.y - my) + Math.abs(a.x - b.x) + Math.abs(b.y - my)
-            if (len > baseDist + 14) continue
+            if (len + 1.0 >= cap) continue
+            checkedY++
             if (clearSeg(a.x, a.y, a.x, my, pad) && clearSeg(a.x, my, b.x, my, pad) && clearSeg(b.x, my, b.x, b.y, pad)) {
               cands.push({ ca, cb, len: len + 1.0, segs: [[a.x, a.y, a.x, my], [a.x, my, b.x, my], [b.x, my, b.x, b.y]] })
+              bestPairLen.set(pk, len + 1.0)
             }
           }
-          for (const mx of xs) {
+          const midX = (a.x + b.x) * 0.5
+          let checkedX = 0
+          for (let xi = 0; xi < xs.length && checkedX < 10; xi++) {
+            const mx = xs[xi]
+            if (Math.abs(mx - midX) > 10) continue
             const len = Math.abs(a.x - mx) + Math.abs(a.y - b.y) + Math.abs(b.x - mx)
-            if (len > baseDist + 14) continue
+            if (len + 1.0 >= cap) continue
+            checkedX++
             if (clearSeg(a.x, a.y, mx, a.y, pad) && clearSeg(mx, a.y, mx, b.y, pad) && clearSeg(mx, b.y, b.x, b.y, pad)) {
               cands.push({ ca, cb, len: len + 1.0, segs: [[a.x, a.y, mx, a.y], [mx, a.y, mx, b.y], [mx, b.y, b.x, b.y]] })
+              bestPairLen.set(pk, len + 1.0)
             }
           }
         }
@@ -1588,6 +1692,7 @@ export function createAmbientWorld(options: AmbientWorldOptions = {}) {
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i]
       if (v.alpha <= 0.02 || isVehicleHiddenInside(v)) continue
+      if (Math.abs(px - v.x) > 0.75 || Math.abs(py - v.y) > 0.75) continue
       if (pointHitsVehicle(px, py, v, 0.05)) return true
     }
     return false
@@ -1968,21 +2073,25 @@ export function createAmbientWorld(options: AmbientWorldOptions = {}) {
     const hl = v.length * 0.5, hw = v.width * 0.5
     if (pointInObstacle(nx, ny, network.obstacles, excludeBuildingId ? 0 : hw * 0.80, excludeBuildingId)) return false
     // 1. 行人硬防撞：仅拦截真正落入当前车道包络内的外部行人。
+    const pedRange = hl + pedPad + 0.35
     for (let i = 0; i < pedestrians.length; i++) {
       const p = pedestrians[i]
       if (p.alpha <= 0.02 || isPedHiddenInside(p)) continue
       const vx = p.x - nx, vy = p.y - ny
+      if (Math.abs(vx) > pedRange || Math.abs(vy) > pedRange) continue
       const along = Math.abs(vx * ndx + vy * ndy)
       const lateral = Math.abs(vx * (-ndy) + vy * ndx)
       if (along < hl + pedPad && lateral < hw + pedPad) return false
     }
     // 2. 车辆/骑行者防重叠：道路上忽略对向车道来车（物理分道已错开），但建筑出入口通道上严格防迎面重叠。
+    const vehRange = hl + 0.55 + vehPad
     for (let i = 0; i < vehicles.length; i++) {
       const o = vehicles[i]
       if (o.id === v.id || isVehicleHiddenInside(o)) continue
+      const vx = o.x - nx, vy = o.y - ny
+      if (Math.abs(vx) > vehRange || Math.abs(vy) > vehRange) continue
       const dot = ndx * o.dx + ndy * o.dy
       if (dot < -0.5 && v.phase === 'travel' && o.phase === 'travel') continue
-      const vx = o.x - nx, vy = o.y - ny
       const along = Math.abs(vx * ndx + vy * ndy)
       const lateral = Math.abs(vx * (-ndy) + vy * ndx)
       if (along < hl + o.length * 0.5 + vehPad && lateral < hw + o.width * 0.5 + 0.06) return false
@@ -2003,10 +2112,12 @@ export function createAmbientWorld(options: AmbientWorldOptions = {}) {
     let yielding = false
 
     // 1. 仅礼让真正进入本车道车头前方走廊的外部行人（车身侧面行人不停，防止与过街行人互锁）。
+    const pedLook = hl + 1.05
     for (let i = 0; i < pedestrians.length; i++) {
       const p = pedestrians[i]
       if (p.alpha <= 0.02 || isPedHiddenInside(p)) continue
       const vx = p.x - v.x, vy = p.y - v.y
+      if (Math.abs(vx) > pedLook || Math.abs(vy) > pedLook) continue
       const along = vx * v.dx + vy * v.dy
       const lateral = Math.abs(vx * (-v.dy) + vy * v.dx)
       if (lateral < hw + 0.10 && along > hl * 0.45 && along < hl + 0.92) {
@@ -2019,14 +2130,15 @@ export function createAmbientWorld(options: AmbientWorldOptions = {}) {
     if (pedsOnly) return { targetSpeed, yielding }
 
     const vRider = isRider(v.kind)
+    const vehLook = hl + 1.85
     for (let i = 0; i < vehicles.length; i++) {
       const o = vehicles[i]
       if (o.id === v.id || isVehicleHiddenInside(o)) continue
+      const vx = o.x - v.x, vy = o.y - v.y
+      if (Math.abs(vx) > vehLook || Math.abs(vy) > vehLook) continue
       const dot = v.dx * o.dx + v.dy * o.dy
       // 忽略对向车道来车。
       if (dot < -0.5) continue
-
-      const vx = o.x - v.x, vy = o.y - v.y
       const along = vx * v.dx + vy * v.dy
       const lateral = Math.abs(vx * (-v.dy) + vy * v.dx)
 
