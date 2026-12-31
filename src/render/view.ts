@@ -626,7 +626,8 @@ export function city(canvas: any, handlers: any){
         label(tag,x,y+6,p.muted+(p.dark?'dd':'cc'),clamp(s*.52,7.5,9.8),650)
       }
     })
-    for(const r of plan.roads){
+    const allRoads=ambient.network.connectors.length?[...plan.roads,...ambient.network.connectors]:plan.roads
+    for(const r of allRoads){
       const line=[project([r.x1,r.y1]),project([r.x2,r.y2])]
       const size=s*(r.major?.95:.62)
       path(line,null,r.major?p.roadFillMajor:p.roadFillMinor,size)

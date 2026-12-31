@@ -17,6 +17,7 @@ import {
   createAmbientWorld,
   pointHitsVehicle,
   pointInObstacle,
+  segmentHitsObstacle,
   vehicleGeometry,
 } from '../../src/city/ambient.ts'
 import { layout } from '../../src/city/layout.ts'
@@ -452,4 +453,83 @@ test('三层物理分道、对向不顶牛、高流通率压测与 1.8 秒反拥
   const carId = car.id
   for (let i = 0; i < 60; i++) jamWorld.step(0.05) // 3.0s > 1.8s + 0.3s 淡出
   assert.equal(jamWorld.vehicles.some(v => v.id === carId), false, '持续受阻超过 1.8 秒后车辆应平滑淡出疏解')
+})
+
+test('正交街区联络道将孤立街区路网打通为单张全连通图，所有跨模块依赖均有完整通行动画', () => {
+  // 构造 4 个独立大街区（每个街区 4 个模块），原版 layout 会形成多个互不相连的街区支路岛。
+  const districts = ['apps/web', 'apps/admin', 'packages/core', 'services/auth']
+  const files = districts.flatMap((dist, di) =>
+    ['alpha', 'beta', 'gamma', 'delta'].flatMap((mod, mi) => [
+      { path: `${dist}/${mod}/index.ts`, loc: 120 + (di * 4 + mi) * 18, language: 'TypeScript' },
+      { path: `${dist}/${mod}/util.ts`, loc: 80 + mi * 15, language: 'TypeScript' },
+    ])
+  )
+  const data = model({ files, edges: [] })
+  const plan = layout(data.buildings, null, 'multi-district-demo')
+  const towers = data.buildings.map(b => ({ ...b, ...plan.lots.get(b.id)! }))
+  const byDistrict = new Map<string, typeof towers>()
+  for (const t of towers) {
+    const key = t.district ?? ''
+    if (!byDistrict.has(key)) byDistrict.set(key, [])
+    byDistrict.get(key)!.push(t)
+  }
+  const distList = [...byDistrict.values()].filter(list => list.length >= 2)
+  assert.ok(distList.length >= 3, '应生成多个独立街区')
+
+  // 构造全覆盖的跨街区依赖箭头。
+  const crossLinks: Array<{ from: string; to: string; weight: number }> = []
+  for (let i = 0; i < distList.length; i++) {
+    const next = (i + 1) % distList.length
+    crossLinks.push(
+      { from: distList[i][0].id, to: distList[next][0].id, weight: 5 },
+      { from: distList[i][1].id, to: distList[next][1].id, weight: 3 },
+    )
+  }
+
+  const net = buildWalkNetwork(plan, towers, crossLinks)
+  assert.ok(net.connectors.length > 0, '多街区城市应生成正交街区联络支路')
+  for (const c of net.connectors) {
+    const isHoriz = Math.abs(c.y2 - c.y1) < 1e-6
+    const isVert = Math.abs(c.x2 - c.x1) < 1e-6
+    assert.ok(isHoriz || isVert, '联络支路必须严格横平竖直，不画斜线')
+    assert.equal(segmentHitsObstacle(c.x1, c.y1, c.x2, c.y2, net.obstacles, 0), false, '联络支路绝不能穿越任何建筑')
+  }
+
+  // BFS 校验全城道路节点连通分量为 1。
+  const seen = new Set<number>()
+  let compCount = 0
+  for (let i = 0; i < net.nodes.length; i++) {
+    if (seen.has(i)) continue
+    compCount++
+    const q = [i]
+    seen.add(i)
+    while (q.length) {
+      const u = q.shift()!
+      for (const eid of net.nodes[u].edges) {
+        const e = net.edges[eid]
+        if (!e.isRoad) continue
+        const v = e.a === u ? e.b : e.a
+        if (!seen.has(v)) { seen.add(v); q.push(v) }
+      }
+    }
+  }
+  assert.equal(compCount, 1, '加入正交联络支路后全城路网应完全连通（连通分量 === 1）')
+  assert.equal(net.routes.length, crossLinks.length, '全部跨模块依赖箭头均应成功生成真实道路通行路径')
+
+  // 仿真验证跨街区车辆实际驶出起点建筑、沿路跨越街区、驶入终点建筑。
+  const world = createAmbientWorld({ seed: 4242, maxPedestrians: 20, maxVehicles: 16 })
+  world.syncCity(plan, towers, crossLinks)
+  world.reset()
+  const car = world.spawnVehicle('sedan', false)
+  assert.ok(car && car.route && car.phase === 'exiting', '跨街区车辆应从起点建筑内部出发')
+  const carId = car.id
+  let sawTravel = false, sawEnteringTarget = false
+  for (let i = 0; i < 1200; i++) {
+    world.step(0.05)
+    const cur = world.vehicles.find(v => v.id === carId)
+    if (!cur) break
+    if (cur.phase === 'travel') sawTravel = true
+    if (cur.phase === 'entering' && cur.portal?.buildingId === cur.route?.to) sawEnteringTarget = true
+  }
+  assert.ok(sawTravel && sawEnteringTarget, '跨街区车辆应完整经历驶出起点建筑 -> 跨街区主干道/联络道 -> 驶入目标建筑')
 })

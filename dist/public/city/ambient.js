@@ -359,7 +359,7 @@ export function buildDependencyRoutes(nodes, edges, buildings, links = []) {
     };
     const routes = [];
     const seen = new Set();
-    const sortedLinks = links.slice().sort((a, b) => (b.weight ?? 1) - (a.weight ?? 1)).slice(0, 160);
+    const sortedLinks = links.slice().sort((a, b) => (b.weight ?? 1) - (a.weight ?? 1)).slice(0, 320);
     for (const link of sortedLinks) {
         if (!link.from || !link.to || link.from === link.to)
             continue;
@@ -388,6 +388,308 @@ export function buildDependencyRoutes(nodes, edges, buildings, links = []) {
     }
     return routes;
 }
+/**
+ * 生成严格横平竖直、避开所有建筑与广场的正交联络支路，将孤立街区路网连通为单张全城路网：
+ * 1) 优先沿支路端点自身方向做正交 T 字自然延伸（无缝接通街区支路与城市主干道）；
+ * 2) 对剩余孤立分量，在直线 / 单拐角 L 型 / 街区外环空廊 Z 型候选中以 Kruskal 最小生成树打通至全连通。
+ */
+function computeOrthogonalConnectors(baseRoads, plan, obstacles) {
+    if (baseRoads.length < 2)
+        return [];
+    const roadOnly = baseRoads.filter(r => r.isRoad);
+    if (roadOnly.length < 2)
+        return [];
+    // 合并建筑与广场障碍（广场留内缩余量，防止联络道横穿喷泉广场中心）。
+    const blockers = obstacles.slice();
+    for (const pl of (plan?.plazas ?? [])) {
+        const r = Math.min(pl.w, pl.d) * 0.36;
+        if (r > 0.3) {
+            blockers.push({
+                x: pl.x, y: pl.y,
+                minX: pl.x - r, maxX: pl.x + r,
+                minY: pl.y - r, maxY: pl.y + r,
+                h: 1,
+            });
+        }
+    }
+    const clearSeg = (x1, y1, x2, y2, pad = 0.06) => {
+        if (Math.hypot(x2 - x1, y2 - y1) < 0.08)
+            return true;
+        return !segmentHitsObstacle(x1, y1, x2, y2, blockers, pad);
+    };
+    const allSegs = roadOnly.map(r => ({ x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2 }));
+    const connectors = [];
+    const pushConnector = (x1, y1, x2, y2) => {
+        if (Math.hypot(x2 - x1, y2 - y1) < 0.15)
+            return;
+        const seg = { x1, y1, x2, y2, major: false };
+        connectors.push(seg);
+        allSegs.push({ x1, y1, x2, y2 });
+    };
+    // 根据当前线段集合计算节点与连通分量。
+    const analyzeComponents = (segs) => {
+        const splits = segs.map(() => [0, 1]);
+        for (let i = 0; i < segs.length; i++) {
+            const a = segs[i];
+            const dax = a.x2 - a.x1, day = a.y2 - a.y1;
+            if (Math.hypot(dax, day) < 0.1)
+                continue;
+            for (let j = i + 1; j < segs.length; j++) {
+                const b = segs[j];
+                const dbx = b.x2 - b.x1, dby = b.y2 - b.y1;
+                const denom = dax * dby - day * dbx;
+                if (Math.abs(denom) > 1e-6) {
+                    const t = ((b.x1 - a.x1) * dby - (b.y1 - a.y1) * dbx) / denom;
+                    const u = ((b.x1 - a.x1) * day - (b.y1 - a.y1) * dax) / denom;
+                    if (t >= -0.01 && t <= 1.01 && u >= -0.01 && u <= 1.01) {
+                        if (t > 0.005 && t < 0.995)
+                            splits[i].push(t);
+                        if (u > 0.005 && u < 0.995)
+                            splits[j].push(u);
+                    }
+                }
+            }
+        }
+        const pts = [];
+        const getPt = (x, y) => {
+            for (let i = 0; i < pts.length; i++) {
+                if (Math.hypot(pts[i].x - x, pts[i].y - y) < 0.18)
+                    return i;
+            }
+            pts.push({ x, y, adj: [], deg: 0 });
+            return pts.length - 1;
+        };
+        const segCompNode = new Array(segs.length).fill(-1);
+        for (let i = 0; i < segs.length; i++) {
+            const s = segs[i];
+            const ts = splits[i].sort((u, v) => u - v);
+            for (let k = 0; k < ts.length - 1; k++) {
+                if (ts[k + 1] - ts[k] < 1e-3)
+                    continue;
+                const ax = s.x1 + (s.x2 - s.x1) * ts[k], ay = s.y1 + (s.y2 - s.y1) * ts[k];
+                const bx = s.x1 + (s.x2 - s.x1) * ts[k + 1], by = s.y1 + (s.y2 - s.y1) * ts[k + 1];
+                const u = getPt(ax, ay), v = getPt(bx, by);
+                if (u === v)
+                    continue;
+                if (segCompNode[i] < 0)
+                    segCompNode[i] = u;
+                pts[u].adj.push(v);
+                pts[u].deg++;
+                pts[v].adj.push(u);
+                pts[v].deg++;
+            }
+        }
+        const compOf = new Int32Array(pts.length).fill(-1);
+        let compCount = 0;
+        for (let i = 0; i < pts.length; i++) {
+            if (compOf[i] >= 0)
+                continue;
+            const cid = compCount++;
+            const q = [i];
+            compOf[i] = cid;
+            while (q.length) {
+                const u = q.shift();
+                for (const v of pts[u].adj) {
+                    if (compOf[v] < 0) {
+                        compOf[v] = cid;
+                        q.push(v);
+                    }
+                }
+            }
+        }
+        const segComp = segCompNode.map(nid => (nid >= 0 ? compOf[nid] : -1));
+        return { pts, compOf, segComp, compCount };
+    };
+    // 第一步：对每条原始道路端点沿自身轴向做正交 T 字自然延伸（接通街区支路与外围主干道）。
+    {
+        const g = analyzeComponents(allSegs);
+        if (g.compCount <= 1)
+            return connectors;
+        const exts = [];
+        for (let i = 0; i < roadOnly.length; i++) {
+            const s = roadOnly[i];
+            const ca = g.segComp[i];
+            if (ca < 0)
+                continue;
+            const slen = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+            if (slen < 0.2)
+                continue;
+            const ux = (s.x2 - s.x1) / slen, uy = (s.y2 - s.y1) / slen;
+            const horiz = Math.abs(ux) >= Math.abs(uy);
+            const endpoints = [
+                [s.x1, s.y1, -ux, -uy],
+                [s.x2, s.y2, ux, uy],
+            ];
+            for (const [ex, ey, dx, dy] of endpoints) {
+                let bestDist = 7.2;
+                let bestHit = null;
+                for (let j = 0; j < roadOnly.length; j++) {
+                    if (i === j)
+                        continue;
+                    const cb = g.segComp[j];
+                    if (cb < 0 || cb === ca)
+                        continue;
+                    const t = roadOnly[j];
+                    const tHoriz = Math.abs(t.x2 - t.x1) >= Math.abs(t.y2 - t.y1);
+                    if (horiz === tHoriz)
+                        continue;
+                    if (horiz) {
+                        const tx = (t.x1 + t.x2) * 0.5;
+                        const dist = (tx - ex) * dx;
+                        const yMin = Math.min(t.y1, t.y2) - 0.15, yMax = Math.max(t.y1, t.y2) + 0.15;
+                        if (dist > 0.25 && dist < bestDist && ey >= yMin && ey <= yMax) {
+                            if (clearSeg(ex, ey, tx, ey)) {
+                                bestDist = dist;
+                                bestHit = { ca, cb, x1: ex, y1: ey, x2: tx, y2: ey, len: dist };
+                            }
+                        }
+                    }
+                    else {
+                        const ty = (t.y1 + t.y2) * 0.5;
+                        const dist = (ty - ey) * dy;
+                        const xMin = Math.min(t.x1, t.x2) - 0.15, xMax = Math.max(t.x1, t.x2) + 0.15;
+                        if (dist > 0.25 && dist < bestDist && ex >= xMin && ex <= xMax) {
+                            if (clearSeg(ex, ey, ex, ty)) {
+                                bestDist = dist;
+                                bestHit = { ca, cb, x1: ex, y1: ey, x2: ex, y2: ty, len: dist };
+                            }
+                        }
+                    }
+                }
+                if (bestHit)
+                    exts.push(bestHit);
+            }
+        }
+        exts.sort((a, b) => a.len - b.len);
+        const uf = Array.from({ length: g.compCount }, (_, k) => k);
+        const find = (x) => (uf[x] === x ? x : (uf[x] = find(uf[x])));
+        for (const e of exts) {
+            const ra = find(e.ca), rb = find(e.cb);
+            // 合并不同分量，或补齐 <=3.8 单位的短 T 字断口，让街区道路自然接入主干道。
+            if (ra !== rb || e.len <= 3.8) {
+                uf[ra] = rb;
+                pushConnector(e.x1, e.y1, e.x2, e.y2);
+            }
+        }
+    }
+    // 第二步：对仍孤立的分量用直线 / 单拐角 L 型 / 街区外环空廊 Z 型正交联络道做最小生成树连通。
+    const corridorXs = [];
+    const corridorYs = [];
+    for (const d of (plan?.districts ?? [])) {
+        corridorXs.push(d.x - d.w * 0.5 - 1.62, d.x + d.w * 0.5 + 1.62);
+        corridorYs.push(d.y - d.d * 0.5 - 1.62, d.y + d.d * 0.5 + 1.62);
+    }
+    for (const r of roadOnly) {
+        if (Math.abs(r.x2 - r.x1) < 0.1)
+            corridorXs.push((r.x1 + r.x2) * 0.5);
+        if (Math.abs(r.y2 - r.y1) < 0.1)
+            corridorYs.push((r.y1 + r.y2) * 0.5);
+    }
+    const dedupeCoords = (vals) => {
+        vals.sort((a, b) => a - b);
+        const out = [];
+        for (const v of vals)
+            if (!out.length || v - out[out.length - 1] > 0.6)
+                out.push(v);
+        return out;
+    };
+    const xs = dedupeCoords(corridorXs);
+    const ys = dedupeCoords(corridorYs);
+    for (let round = 0; round < 3; round++) {
+        const g = analyzeComponents(allSegs);
+        if (g.compCount <= 1)
+            break;
+        const pad = round === 0 ? 0.06 : 0.01;
+        const cands = [];
+        // 2a. 节点向异分量线段做直线或单拐角 L 型正交连接。
+        for (let i = 0; i < g.pts.length; i++) {
+            const a = g.pts[i];
+            const ca = g.compOf[i];
+            for (let j = 0; j < allSegs.length; j++) {
+                const cb = g.segComp[j];
+                if (cb < 0 || cb === ca)
+                    continue;
+                const s = allSegs[j];
+                const slen = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+                if (slen < 0.15)
+                    continue;
+                const ux = (s.x2 - s.x1) / slen, uy = (s.y2 - s.y1) / slen;
+                const t = clamp(((a.x - s.x1) * ux + (a.y - s.y1) * uy) / slen, 0, 1);
+                const hx = s.x1 + (s.x2 - s.x1) * t;
+                const hy = s.y1 + (s.y2 - s.y1) * t;
+                const manhattan = Math.abs(a.x - hx) + Math.abs(a.y - hy);
+                if (manhattan > 24)
+                    continue;
+                if (Math.abs(a.x - hx) < 0.08) {
+                    if (clearSeg(a.x, a.y, a.x, hy, pad)) {
+                        cands.push({ ca, cb, len: Math.abs(a.y - hy), segs: [[a.x, a.y, a.x, hy]] });
+                    }
+                }
+                else if (Math.abs(a.y - hy) < 0.08) {
+                    if (clearSeg(a.x, a.y, hx, a.y, pad)) {
+                        cands.push({ ca, cb, len: Math.abs(a.x - hx), segs: [[a.x, a.y, hx, a.y]] });
+                    }
+                }
+                else {
+                    if (clearSeg(a.x, a.y, hx, a.y, pad) && clearSeg(hx, a.y, hx, hy, pad)) {
+                        cands.push({ ca, cb, len: manhattan + 0.4, segs: [[a.x, a.y, hx, a.y], [hx, a.y, hx, hy]] });
+                    }
+                    if (clearSeg(a.x, a.y, a.x, hy, pad) && clearSeg(a.x, hy, hx, hy, pad)) {
+                        cands.push({ ca, cb, len: manhattan + 0.4, segs: [[a.x, a.y, a.x, hy], [a.x, hy, hx, hy]] });
+                    }
+                }
+            }
+        }
+        // 2b. 若仍有被建筑遮挡的远距孤岛，尝试沿街区外环空廊走 Z 型双拐角正交连接。
+        if (round >= 1) {
+            for (let i = 0; i < g.pts.length; i++) {
+                const a = g.pts[i], ca = g.compOf[i];
+                for (let j = i + 1; j < g.pts.length; j++) {
+                    const b = g.pts[j], cb = g.compOf[j];
+                    if (ca === cb)
+                        continue;
+                    const baseDist = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+                    if (baseDist > 28)
+                        continue;
+                    for (const my of ys) {
+                        const len = Math.abs(a.y - my) + Math.abs(a.x - b.x) + Math.abs(b.y - my);
+                        if (len > baseDist + 14)
+                            continue;
+                        if (clearSeg(a.x, a.y, a.x, my, pad) && clearSeg(a.x, my, b.x, my, pad) && clearSeg(b.x, my, b.x, b.y, pad)) {
+                            cands.push({ ca, cb, len: len + 1.0, segs: [[a.x, a.y, a.x, my], [a.x, my, b.x, my], [b.x, my, b.x, b.y]] });
+                        }
+                    }
+                    for (const mx of xs) {
+                        const len = Math.abs(a.x - mx) + Math.abs(a.y - b.y) + Math.abs(b.x - mx);
+                        if (len > baseDist + 14)
+                            continue;
+                        if (clearSeg(a.x, a.y, mx, a.y, pad) && clearSeg(mx, a.y, mx, b.y, pad) && clearSeg(mx, b.y, b.x, b.y, pad)) {
+                            cands.push({ ca, cb, len: len + 1.0, segs: [[a.x, a.y, mx, a.y], [mx, a.y, mx, b.y], [mx, b.y, b.x, b.y]] });
+                        }
+                    }
+                }
+            }
+        }
+        cands.sort((x, y) => x.len - y.len);
+        const uf = Array.from({ length: g.compCount }, (_, k) => k);
+        const find = (x) => (uf[x] === x ? x : (uf[x] = find(uf[x])));
+        let merged = 0;
+        for (const c of cands) {
+            const ra = find(c.ca), rb = find(c.cb);
+            if (ra === rb)
+                continue;
+            uf[ra] = rb;
+            merged++;
+            for (const [x1, y1, x2, y2] of c.segs)
+                pushConnector(x1, y1, x2, y2);
+        }
+        if (!merged && round === 0)
+            continue;
+        if (!merged && round >= 1)
+            break;
+    }
+    return connectors;
+}
 /** 从城市道路、广场、建筑布局与依赖连线中构建三层物理分道路网。 */
 export function buildWalkNetwork(plan, buildings, links = []) {
     const obstacles = [];
@@ -414,6 +716,10 @@ export function buildWalkNetwork(plan, buildings, links = []) {
     const rawRoads = (plan?.roads ?? []).map(r => ({
         x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2, major: !!r.major, isRoad: true,
     }));
+    const connectors = computeOrthogonalConnectors(rawRoads, plan, obstacles);
+    for (const c of connectors) {
+        rawRoads.push({ x1: c.x1, y1: c.y1, x2: c.x2, y2: c.y2, major: false, isRoad: true });
+    }
     for (const r of rawRoads) {
         minX = Math.min(minX, r.x1 - 1, r.x2 - 1);
         maxX = Math.max(maxX, r.x1 + 1, r.x2 + 1);
@@ -463,17 +769,15 @@ export function buildWalkNetwork(plan, buildings, links = []) {
         }
     }
     const nodes = [];
-    const nodeMap = new Map();
     const edges = [];
     const edgeKeys = new Set();
     const getNode = (x, y) => {
-        const key = Math.round(x * 4) + ':' + Math.round(y * 4);
-        const existing = nodeMap.get(key);
-        if (existing !== undefined)
-            return existing;
+        for (let i = 0; i < nodes.length; i++) {
+            if (Math.hypot(nodes[i].x - x, nodes[i].y - y) < 0.30)
+                return i;
+        }
         const id = nodes.length;
         nodes.push({ id, x, y, edges: [] });
-        nodeMap.set(key, id);
         return id;
     };
     const laneFits = (ax, ay, bx, by, nx, ny, offset, pad) => !segmentHitsObstacle(ax + nx * offset, ay + ny * offset, bx + nx * offset, by + ny * offset, obstacles, pad) &&
@@ -490,7 +794,7 @@ export function buildWalkNetwork(plan, buildings, links = []) {
             const bx = r.x1 + (r.x2 - r.x1) * t1;
             const by = r.y1 + (r.y2 - r.y1) * t1;
             const len = Math.hypot(bx - ax, by - ay);
-            if (len < 0.45)
+            if (len < 0.22)
                 continue;
             if (segmentHitsObstacle(ax, ay, bx, by, obstacles, 0.02))
                 continue;
@@ -583,6 +887,7 @@ export function buildWalkNetwork(plan, buildings, links = []) {
         plazas,
         obstacles,
         buildings: buildings.map(b => ({ ...b })),
+        connectors,
         routes,
         bounds: { minX, maxX, minY, maxY },
         maxHeight,
@@ -815,7 +1120,7 @@ export function createAmbientWorld(options = {}) {
     const maxAircraft = options.maxAircraft ?? 2;
     const firstAircraftDelay = options.firstAircraftDelay ?? 5.0;
     let network = {
-        nodes: [], edges: [], plazas: [], obstacles: [], buildings: [], routes: [],
+        nodes: [], edges: [], plazas: [], obstacles: [], buildings: [], connectors: [], routes: [],
         bounds: { minX: -10, maxX: 10, minY: -10, maxY: 10 },
         maxHeight: 6,
     };
