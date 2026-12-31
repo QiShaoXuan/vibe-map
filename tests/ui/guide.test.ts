@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ARCH_CATALOG, DIAGNOSTIC_CATALOG, openGuide, renderAircraftSvg, renderArchSvg } from '../../src/ui/guide.ts'
-import { AIRCRAFT_KINDS } from '../../src/city/ambient.ts'
+import { ARCH_CATALOG, DIAGNOSTIC_CATALOG, openGuide, renderAircraftSvg, renderArchSvg, renderVehicleSvg } from '../../src/ui/guide.ts'
+import { AIRCRAFT_KINDS, VEHICLE_KINDS } from '../../src/city/ambient.ts'
 
 class MockNode {
   tag: string
@@ -98,10 +98,16 @@ test('说明弹窗包含全部 12 种建筑、11 项诊断提示并支持 5 个�
   assert.equal(dialog.open, false)
 })
 
-test('12 种建筑图鉴与 4 种飞行器在浅/深双主题下均生成有效矢量 SVG', () => {
+test('12 种建筑图鉴、5 种汽车与 4 种飞行器在浅/深双主题下均生成有效矢量 SVG', () => {
   for (const theme of ['light', 'dark'] as const) {
     for (const item of ARCH_CATALOG) {
       const svg = renderArchSvg(item, theme)
+      assert.match(svg, /^<svg[^>]+viewBox="[^"]+"/)
+      assert.match(svg, /<path d="M/)
+      assert.doesNotMatch(svg, /NaN|undefined|Infinity/)
+    }
+    for (const kind of VEHICLE_KINDS) {
+      const svg = renderVehicleSvg(kind, theme)
       assert.match(svg, /^<svg[^>]+viewBox="[^"]+"/)
       assert.match(svg, /<path d="M/)
       assert.doesNotMatch(svg, /NaN|undefined|Infinity/)
@@ -115,4 +121,5 @@ test('12 种建筑图鉴与 4 种飞行器在浅/深双主题下均生成有效�
   }
   // 深浅双主题配色应有明确区分。
   assert.notEqual(renderAircraftSvg('jet', 'light'), renderAircraftSvg('jet', 'dark'))
+  assert.notEqual(renderVehicleSvg('bus', 'light'), renderVehicleSvg('bus', 'dark'))
 })

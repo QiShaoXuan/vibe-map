@@ -1,5 +1,8 @@
 export const BUILDING_CLEARANCE = 0.28;
 export const AIRCRAFT_KINDS = ['glider', 'prop', 'jet', 'airship'];
+export const VEHICLE_KINDS = ['sedan', 'hatchback', 'coupe', 'bus', 'truck'];
+export const AIRCRAFT_MIN_INTERVAL = 15;
+export const AIRCRAFT_MAX_INTERVAL = 33;
 function clamp(v, lo, hi) {
     return Math.max(lo, Math.min(hi, v));
 }
@@ -76,7 +79,7 @@ export function buildWalkNetwork(plan, buildings) {
             maxHeight = h;
     }
     const rawRoads = (plan?.roads ?? []).map(r => ({
-        x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2, major: !!r.major,
+        x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2, major: !!r.major, isRoad: true,
     }));
     for (const r of rawRoads) {
         minX = Math.min(minX, r.x1 - 1, r.x2 - 1);
@@ -84,7 +87,7 @@ export function buildWalkNetwork(plan, buildings) {
         minY = Math.min(minY, r.y1 - 1, r.y2 - 1);
         maxY = Math.max(maxY, r.y1 + 1, r.y2 + 1);
     }
-    // 若是极小仓库尚无道路，围绕每栋建筑外侧安全步道生成环形通道。
+    // 若是极小仓库尚无道路，围绕每栋建筑外侧安全步道生成环形通道（仅行人可用，汽车禁入）。
     if (!rawRoads.length && buildings.length) {
         for (const b of buildings) {
             const rx = b.w / 2 + BUILDING_CLEARANCE + 0.36;
@@ -97,7 +100,7 @@ export function buildWalkNetwork(plan, buildings) {
             ];
             for (let i = 0; i < 4; i++) {
                 const [x1, y1] = pts[i], [x2, y2] = pts[(i + 1) % 4];
-                rawRoads.push({ x1, y1, x2, y2, major: false });
+                rawRoads.push({ x1, y1, x2, y2, major: false, isRoad: false });
             }
         }
     }
@@ -170,10 +173,10 @@ export function buildWalkNetwork(plan, buildings) {
             edgeKeys.add(pairKey);
             const ux = (bx - ax) / len, uy = (by - ay) / len;
             const nx = -uy, ny = ux;
-            // 探测道路两侧可用的人行道偏置宽度，确保即使靠边行走也不触碰建筑。
-            const preferredOffset = r.major ? 0.30 : 0.18;
+            // 探测道路外侧人行道偏置（与中间行车道自然分离，优先走在路缘外侧）。
+            const pedCandidates = r.major ? [0.56, 0.44, 0.32, 0.18, 0.08] : [0.40, 0.30, 0.20, 0.12, 0.06];
             let maxOffset = 0;
-            for (const candidate of [preferredOffset, 0.12, 0.05]) {
+            for (const candidate of pedCandidates) {
                 const leftOk = !segmentHitsObstacle(ax + nx * candidate, ay + ny * candidate, bx + nx * candidate, by + ny * candidate, obstacles, 0.02);
                 const rightOk = !segmentHitsObstacle(ax - nx * candidate, ay - ny * candidate, bx - nx * candidate, by - ny * candidate, obstacles, 0.02);
                 if (leftOk && rightOk) {
@@ -181,8 +184,21 @@ export function buildWalkNetwork(plan, buildings) {
                     break;
                 }
             }
+            // 汽车行车道偏置（位于柏油路面内部，且确保车身半宽不触碰任何建筑）。
+            let carLaneOffset = 0;
+            if (r.isRoad) {
+                const carCandidates = r.major ? [0.21, 0.15, 0.08, 0] : [0.12, 0.07, 0];
+                for (const candidate of carCandidates) {
+                    const leftOk = !segmentHitsObstacle(ax + nx * candidate, ay + ny * candidate, bx + nx * candidate, by + ny * candidate, obstacles, 0.20);
+                    const rightOk = !segmentHitsObstacle(ax - nx * candidate, ay - ny * candidate, bx - nx * candidate, by - ny * candidate, obstacles, 0.20);
+                    if (leftOk && rightOk) {
+                        carLaneOffset = candidate;
+                        break;
+                    }
+                }
+            }
             const id = edges.length;
-            edges.push({ id, a, b, ax, ay, bx, by, ux, uy, nx, ny, len, major: r.major, maxOffset });
+            edges.push({ id, a, b, ax, ay, bx, by, ux, uy, nx, ny, len, major: r.major, isRoad: r.isRoad, maxOffset, carLaneOffset });
             nodes[a].edges.push(id);
             nodes[b].edges.push(id);
         }
@@ -328,18 +344,100 @@ export function aircraftGeometry(craft) {
         trails.push(craft.trailRight);
     return { fills, strokes, shadow, trails };
 }
-/** 创建城市动态生态世界（行人 + 飞行器）。 */
+/** 构造 3D 轴测棱柱盒（顶面 + 两侧面 + 轮廓线），用于 5 种汽车模型建模。 */
+function pushVehicleBox(pt, x0, x1, hw, z0, z1, topShade, sideShade, fills, strokes, strokeWidth = 0.72, accentStroke = false) {
+    const top = [pt(x1, -hw, z1), pt(x1, hw, z1), pt(x0, hw, z1), pt(x0, -hw, z1)];
+    const sideL = [pt(x1, -hw, z0), pt(x0, -hw, z0), pt(x0, -hw, z1), pt(x1, -hw, z1)];
+    const sideR = [pt(x1, hw, z0), pt(x0, hw, z0), pt(x0, hw, z1), pt(x1, hw, z1)];
+    const front = [pt(x1, -hw, z0), pt(x1, hw, z0), pt(x1, hw, z1), pt(x1, -hw, z1)];
+    const back = [pt(x0, -hw, z0), pt(x0, hw, z0), pt(x0, hw, z1), pt(x0, -hw, z1)];
+    fills.push({ points: sideL, shade: sideShade }, { points: sideR, shade: sideShade }, { points: back, shade: sideShade }, { points: front, shade: sideShade }, { points: top, shade: topShade });
+    strokes.push({ points: top, width: strokeWidth, closed: true, accent: accentStroke }, { points: front, width: strokeWidth * 0.85, closed: true }, { points: back, width: strokeWidth * 0.85, closed: true }, { points: [pt(x1, -hw, z0), pt(x0, -hw, z0)], width: strokeWidth * 0.75 }, { points: [pt(x1, hw, z0), pt(x0, hw, z0)], width: strokeWidth * 0.75 });
+}
+/** 生成 5 种建筑图纸风 3D 汽车模型（轿车 / 掀背车 / 轿跑 / 巴士 / 厢式货车）的立体几何。 */
+export function vehicleGeometry(v) {
+    const { x, y, dx, dy, length, width, kind } = v;
+    const rx = -dy, ry = dx;
+    const hl = length * 0.5, hw = width * 0.5;
+    const pt = (lx, ly, lz = 0) => [
+        x + lx * dx + ly * rx,
+        y + lx * dy + ly * ry,
+        lz,
+    ];
+    const shPt = (lx, ly) => [
+        x + 0.05 + lx * dx + ly * rx,
+        y + 0.06 + lx * dy + ly * ry,
+        0.02,
+    ];
+    const fills = [];
+    const strokes = [];
+    const shadow = [
+        shPt(hl * 1.04, -hw * 1.08),
+        shPt(hl * 1.04, hw * 1.08),
+        shPt(-hl * 1.04, hw * 1.08),
+        shPt(-hl * 1.04, -hw * 1.08),
+    ];
+    if (kind === 'sedan') {
+        // 1. 经典三厢轿车：修长下车身 + 中置玻璃座舱 + 车顶。
+        pushVehicleBox(pt, -hl, hl, hw, 0.04, 0.18, 'top', 'side', fills, strokes, 0.75);
+        pushVehicleBox(pt, -hl * 0.54, hl * 0.34, hw * 0.84, 0.18, 0.33, 'top', 'glass', fills, strokes, 0.65);
+        strokes.push({ points: [pt(hl * 0.34, -hw * 0.82, 0.33), pt(hl * 0.56, -hw * 0.90, 0.18)], width: 0.55 });
+        strokes.push({ points: [pt(hl * 0.34, hw * 0.82, 0.33), pt(hl * 0.56, hw * 0.90, 0.18)], width: 0.55 });
+    }
+    else if (kind === 'hatchback') {
+        // 2. 紧凑掀背车：短轴两厢 + 高挑圆润后掀玻璃舱。
+        pushVehicleBox(pt, -hl, hl, hw, 0.04, 0.19, 'top', 'side', fills, strokes, 0.75);
+        pushVehicleBox(pt, -hl * 0.86, hl * 0.36, hw * 0.88, 0.19, 0.36, 'accent', 'glass', fills, strokes, 0.66);
+        strokes.push({ points: [pt(-hl * 0.86, -hw * 0.86, 0.36), pt(-hl * 0.98, -hw * 0.92, 0.19)], width: 0.58 });
+        strokes.push({ points: [pt(-hl * 0.86, hw * 0.86, 0.36), pt(-hl * 0.98, hw * 0.92, 0.19)], width: 0.58 });
+    }
+    else if (kind === 'coupe') {
+        // 3. 低矮流线轿跑：更宽更低车身 + 溜背座舱 + 车顶主题色竞速中线。
+        pushVehicleBox(pt, -hl, hl, hw, 0.03, 0.15, 'accent', 'side', fills, strokes, 0.76, true);
+        pushVehicleBox(pt, -hl * 0.48, hl * 0.22, hw * 0.78, 0.15, 0.27, 'top', 'glass', fills, strokes, 0.62);
+        strokes.push({ points: [pt(hl * 0.96, 0, 0.155), pt(-hl * 0.92, 0, 0.155)], width: 0.95, accent: true }, { points: [pt(-hl * 0.48, -hw * 0.76, 0.27), pt(-hl * 0.88, -hw * 0.86, 0.15)], width: 0.55 }, { points: [pt(-hl * 0.48, hw * 0.76, 0.27), pt(-hl * 0.88, hw * 0.86, 0.15)], width: 0.55 });
+    }
+    else if (kind === 'bus') {
+        // 4. 城市巴士：长体方正车厢 + 连续玻璃窗带 + 车顶空调机组。
+        pushVehicleBox(pt, -hl, hl, hw, 0.04, 0.22, 'side', 'accent', fills, strokes, 0.78);
+        pushVehicleBox(pt, -hl * 0.98, hl * 0.96, hw * 0.97, 0.22, 0.44, 'top', 'glass', fills, strokes, 0.72);
+        pushVehicleBox(pt, -hl * 0.40, hl * 0.36, hw * 0.52, 0.44, 0.50, 'accent', 'side', fills, strokes, 0.55, true);
+        for (const frac of [-0.55, -0.15, 0.25, 0.65]) {
+            strokes.push({ points: [pt(hl * frac, -hw * 0.97, 0.22), pt(hl * frac, -hw * 0.97, 0.44)], width: 0.5 }, { points: [pt(hl * frac, hw * 0.97, 0.22), pt(hl * frac, hw * 0.97, 0.44)], width: 0.5 });
+        }
+    }
+    else {
+        // 5. 厢式货车：独立前驾驶室 + 略高明亮后货厢。
+        pushVehicleBox(pt, hl * 0.36, hl, hw * 0.92, 0.04, 0.38, 'accent', 'glass', fills, strokes, 0.72, true);
+        pushVehicleBox(pt, -hl, hl * 0.30, hw, 0.06, 0.52, 'top', 'side', fills, strokes, 0.78);
+        strokes.push({ points: [pt(-hl * 0.35, -hw, 0.08), pt(-hl * 0.35, -hw, 0.52)], width: 0.5 }, { points: [pt(-hl * 0.35, hw, 0.08), pt(-hl * 0.35, hw, 0.52)], width: 0.5 });
+    }
+    const lightZ = kind === 'coupe' ? 0.11 : 0.14;
+    const headlights = [pt(hl * 1.01, -hw * 0.62, lightZ), pt(hl * 1.01, hw * 0.62, lightZ)];
+    const taillights = [pt(-hl * 1.01, -hw * 0.64, lightZ), pt(-hl * 1.01, hw * 0.64, lightZ)];
+    return { fills, strokes, shadow, headlights, taillights };
+}
+/** 检测点 (px, py) 是否与某辆汽车的碰撞包络重叠。 */
+export function pointHitsVehicle(px, py, v, extraPad = 0.18) {
+    const vx = px - v.x, vy = py - v.y;
+    const along = Math.abs(vx * v.dx + vy * v.dy);
+    const lateral = Math.abs(vx * (-v.dy) + vy * v.dx);
+    return along < v.length * 0.5 + extraPad && lateral < v.width * 0.5 + extraPad;
+}
+/** 创建城市动态生态世界（行人 + 道路汽车 + 高空飞行器）。 */
 export function createAmbientWorld(options = {}) {
     const rand = createRng(options.seed ?? 0x51a7c3);
     const maxPedestrians = options.maxPedestrians ?? 26;
+    const maxVehicles = options.maxVehicles ?? 14;
     const maxAircraft = options.maxAircraft ?? 2;
-    const firstAircraftDelay = options.firstAircraftDelay ?? 3.5;
+    const firstAircraftDelay = options.firstAircraftDelay ?? 5.0;
     let network = {
         nodes: [], edges: [], plazas: [], obstacles: [],
         bounds: { minX: -10, maxX: 10, minY: -10, maxY: 10 },
         maxHeight: 6,
     };
     const pedestrians = [];
+    const vehicles = [];
     const aircraft = [];
     let nextId = 1;
     let timelinePlaying = false;
@@ -347,13 +445,31 @@ export function createAmbientWorld(options = {}) {
     let scrubImpulse = 0;
     let scrubSuppressTimer = 0;
     let pedSpawnTimer = 0.25;
+    let vehSpawnTimer = 0.45;
     let aircraftSpawnTimer = firstAircraftDelay;
     let lastAircraftKind = null;
+    let lastVehicleKind = null;
     function targetPedCount() {
         const capacity = Math.round(network.edges.length * 0.42 + network.plazas.length * 2.5);
         if (!network.edges.length && !network.plazas.length)
             return 0;
         return clamp(capacity, Math.min(6, network.edges.length + network.plazas.length * 2), maxPedestrians);
+    }
+    function roadEdgesForCars() {
+        return network.edges.filter(e => e.isRoad && e.len >= 1.2);
+    }
+    function targetVehicleCount() {
+        const roadCount = roadEdgesForCars().length;
+        if (!roadCount)
+            return 0;
+        return clamp(Math.round(roadCount * 0.22), Math.min(2, roadCount), maxVehicles);
+    }
+    function nearAnyVehicle(px, py, pad = 0.20) {
+        for (let i = 0; i < vehicles.length; i++) {
+            if (pointHitsVehicle(px, py, vehicles[i], pad))
+                return true;
+        }
+        return false;
     }
     function updatePedPosition(p) {
         if (p.mode === 'road') {
@@ -364,6 +480,8 @@ export function createAmbientWorld(options = {}) {
             const nx = edge.ax + (edge.bx - edge.ax) * p.t + edge.nx * off;
             const ny = edge.ay + (edge.by - edge.ay) * p.t + edge.ny * off;
             if (pointInObstacle(nx, ny, network.obstacles))
+                return false;
+            if (nearAnyVehicle(nx, ny, 0.20))
                 return false;
             p.x = nx;
             p.y = ny;
@@ -448,7 +566,8 @@ export function createAmbientWorld(options = {}) {
             const dir = rand() < 0.5 ? 1 : -1;
             const t = 0.08 + rand() * 0.84;
             const side = rand() < 0.5 ? 1 : -1;
-            const laneOffset = side * edge.maxOffset * (0.65 + rand() * 0.35);
+            // 行人优先走在道路外侧人行道，自然避开中央行车道。
+            const laneOffset = side * edge.maxOffset * (0.82 + rand() * 0.18);
             const life = 14 + rand() * 14;
             const age = prewarm ? rand() * (life * 0.55) : 0;
             const ped = {
@@ -546,6 +665,248 @@ export function createAmbientWorld(options = {}) {
                 startFadeOut(p);
                 return;
             }
+        }
+    }
+    function startVehicleFadeOut(v) {
+        if (v.fadingOut)
+            return;
+        v.fadingOut = true;
+        v.fadeOutElapsed = 0;
+        v.fadeOutStartAlpha = Math.max(0.05, v.alpha);
+    }
+    function pickVehicleKind() {
+        const weights = [
+            ['sedan', 0.30],
+            ['hatchback', 0.24],
+            ['coupe', 0.16],
+            ['bus', 0.15],
+            ['truck', 0.15],
+        ];
+        for (let tries = 0; tries < 4; tries++) {
+            let r = rand();
+            for (const [k, w] of weights) {
+                r -= w;
+                if (r <= 0) {
+                    if (k !== lastVehicleKind || tries === 3) {
+                        lastVehicleKind = k;
+                        return k;
+                    }
+                    break;
+                }
+            }
+        }
+        lastVehicleKind = 'sedan';
+        return 'sedan';
+    }
+    function vehiclePosOnEdge(edge, t, dir) {
+        // 靠右行驶：按行驶方向右侧偏移到对应行车道。
+        const laneOffset = -dir * edge.carLaneOffset;
+        return {
+            x: edge.ax + (edge.bx - edge.ax) * t + edge.nx * laneOffset,
+            y: edge.ay + (edge.by - edge.ay) * t + edge.ny * laneOffset,
+            dx: edge.ux * dir,
+            dy: edge.uy * dir,
+            laneOffset,
+        };
+    }
+    function vehicleClearAt(v, nx, ny, ndx, ndy, pedPad = 0.22, vehPad = 0.26) {
+        const hl = v.length * 0.5, hw = v.width * 0.5;
+        if (pointInObstacle(nx, ny, network.obstacles, hw * 0.9))
+            return false;
+        // 硬性校验：绝不与任何行人重叠。
+        for (let i = 0; i < pedestrians.length; i++) {
+            const p = pedestrians[i];
+            if (p.alpha <= 0.02)
+                continue;
+            const vx = p.x - nx, vy = p.y - ny;
+            const along = Math.abs(vx * ndx + vy * ndy);
+            const lateral = Math.abs(vx * (-ndy) + vy * ndx);
+            if (along < hl + pedPad && lateral < hw + pedPad)
+                return false;
+        }
+        // 硬性校验：绝不与其他车辆重叠。
+        for (let i = 0; i < vehicles.length; i++) {
+            const o = vehicles[i];
+            if (o.id === v.id)
+                continue;
+            const vx = o.x - nx, vy = o.y - ny;
+            const along = Math.abs(vx * ndx + vy * ndy);
+            const lateral = Math.abs(vx * (-ndy) + vy * ndx);
+            if (along < hl + o.length * 0.5 + vehPad && lateral < hw + o.width * 0.5 + 0.14)
+                return false;
+        }
+        return true;
+    }
+    /** 前方主动礼让传感器：检测前方行人或同向慢车，返回安全限速系数（0 = 礼让刹停，1 = 正常巡航）。 */
+    function vehicleSpeedFactor(v) {
+        const hl = v.length * 0.5, hw = v.width * 0.5;
+        let factor = 1;
+        // 1. 优先礼让前方或路口附近的行人。
+        for (let i = 0; i < pedestrians.length; i++) {
+            const p = pedestrians[i];
+            if (p.alpha <= 0.02)
+                continue;
+            const vx = p.x - v.x, vy = p.y - v.y;
+            const along = vx * v.dx + vy * v.dy;
+            const lateral = Math.abs(vx * (-v.dy) + vy * v.dx);
+            if (lateral < hw + 0.34 && along > -hl * 0.4 && along < hl + 1.15) {
+                const gap = along - hl;
+                if (gap <= 0.42)
+                    return 0;
+                factor = Math.min(factor, clamp((gap - 0.42) / 0.73, 0, 1));
+            }
+        }
+        // 2. 与前方同向车辆保持安全跟车距离。
+        for (let i = 0; i < vehicles.length; i++) {
+            const o = vehicles[i];
+            if (o.id === v.id)
+                continue;
+            const dot = v.dx * o.dx + v.dy * o.dy;
+            if (dot < 0.3)
+                continue;
+            const vx = o.x - v.x, vy = o.y - v.y;
+            const along = vx * v.dx + vy * v.dy;
+            const lateral = Math.abs(vx * (-v.dy) + vy * v.dx);
+            if (lateral < hw + o.width * 0.5 + 0.18 && along > 0 && along < hl + o.length * 0.5 + 1.15) {
+                const gap = along - hl - o.length * 0.5;
+                if (gap <= 0.45)
+                    return 0;
+                factor = Math.min(factor, clamp((gap - 0.45) / 0.70, 0, 1));
+            }
+        }
+        return factor;
+    }
+    function spawnVehicle(forcedKind, prewarm = false) {
+        const roadEdges = roadEdgesForCars();
+        if (!roadEdges.length)
+            return null;
+        const kind = forcedKind ?? pickVehicleKind();
+        const spec = {
+            sedan: { length: 0.74, width: 0.28, speed: [1.65, 2.35] },
+            hatchback: { length: 0.58, width: 0.27, speed: [1.55, 2.20] },
+            coupe: { length: 0.76, width: 0.30, speed: [2.05, 2.80] },
+            bus: { length: 1.12, width: 0.34, speed: [1.20, 1.65] },
+            truck: { length: 0.92, width: 0.32, speed: [1.30, 1.80] },
+        };
+        const cfg = spec[kind];
+        for (let attempt = 0; attempt < 12; attempt++) {
+            const edge = roadEdges[Math.floor(rand() * roadEdges.length)];
+            const dir = rand() < 0.5 ? 1 : -1;
+            const t = 0.12 + rand() * 0.76;
+            const pos = vehiclePosOnEdge(edge, t, dir);
+            const life = 16 + rand() * 16;
+            const age = prewarm ? rand() * (life * 0.5) : 0;
+            const maxSpeed = cfg.speed[0] + rand() * (cfg.speed[1] - cfg.speed[0]);
+            const veh = {
+                id: nextId++,
+                kind,
+                edgeId: edge.id,
+                dir,
+                t,
+                laneOffset: pos.laneOffset,
+                x: pos.x,
+                y: pos.y,
+                dx: pos.dx,
+                dy: pos.dy,
+                length: cfg.length,
+                width: cfg.width,
+                maxSpeed,
+                speed: maxSpeed,
+                age,
+                life,
+                fadeInDur: 1.0,
+                fadeOutDur: 1.2,
+                fadingOut: false,
+                fadeOutElapsed: 0,
+                fadeOutStartAlpha: 1,
+                yieldTime: 0,
+                alpha: prewarm ? smoothstep(age / 1.0) : 0,
+                variant: Math.floor(rand() * 3),
+            };
+            if (vehicleClearAt(veh, veh.x, veh.y, veh.dx, veh.dy, 0.35, 0.45)) {
+                vehicles.push(veh);
+                return veh;
+            }
+        }
+        return null;
+    }
+    function advanceVehicle(v, signedStep) {
+        let remaining = signedStep;
+        let hops = 0;
+        while (Math.abs(remaining) > 1e-5 && hops < 4) {
+            hops++;
+            const edge = network.edges[v.edgeId];
+            if (!edge || !edge.isRoad) {
+                startVehicleFadeOut(v);
+                return;
+            }
+            const moveDir = remaining >= 0 ? v.dir : -v.dir;
+            const dt = (Math.abs(remaining) / edge.len) * moveDir;
+            const nextT = v.t + dt;
+            if (nextT >= 0 && nextT <= 1) {
+                const pos = vehiclePosOnEdge(edge, nextT, v.dir);
+                if (!vehicleClearAt(v, pos.x, pos.y, pos.dx, pos.dy)) {
+                    // 遇到突发障碍立即停在原地礼让，绝不发生碰撞。
+                    v.speed = 0;
+                    return;
+                }
+                v.t = nextT;
+                v.x = pos.x;
+                v.y = pos.y;
+                v.dx = pos.dx;
+                v.dy = pos.dy;
+                v.laneOffset = pos.laneOffset;
+                return;
+            }
+            // 抵达路口：仅允许驶入其他真实道路（isRoad === true）。
+            const hitEnd = nextT > 1;
+            const overshoot = hitEnd ? (nextT - 1) * edge.len : -nextT * edge.len;
+            const nodeId = hitEnd ? edge.b : edge.a;
+            const node = network.nodes[nodeId];
+            const candidates = (node?.edges ?? []).filter(eid => eid !== edge.id && network.edges[eid]?.isRoad);
+            if (!candidates.length) {
+                v.t = hitEnd ? 1 : 0;
+                const pos = vehiclePosOnEdge(edge, v.t, v.dir);
+                if (vehicleClearAt(v, pos.x, pos.y, pos.dx, pos.dy)) {
+                    v.x = pos.x;
+                    v.y = pos.y;
+                    v.dx = pos.dx;
+                    v.dy = pos.dy;
+                }
+                startVehicleFadeOut(v);
+                return;
+            }
+            const curDx = edge.ux * moveDir, curDy = edge.uy * moveDir;
+            let chosenId = candidates[0];
+            let bestScore = -Infinity;
+            for (const eid of candidates) {
+                const e2 = network.edges[eid];
+                const dir2 = e2.a === nodeId ? 1 : -1;
+                const dot = (e2.ux * dir2) * curDx + (e2.uy * dir2) * curDy;
+                const score = dot * 0.78 + rand() * 0.55;
+                if (score > bestScore) {
+                    bestScore = score;
+                    chosenId = eid;
+                }
+            }
+            const nextEdge = network.edges[chosenId];
+            const nextDir = nextEdge.a === nodeId ? 1 : -1;
+            const finalDir = (remaining >= 0 ? nextDir : -nextDir);
+            const entryT = nextDir === 1 ? 0 : 1;
+            const pos = vehiclePosOnEdge(nextEdge, entryT, finalDir);
+            if (!vehicleClearAt(v, pos.x, pos.y, pos.dx, pos.dy)) {
+                v.speed = 0;
+                return;
+            }
+            v.edgeId = chosenId;
+            v.dir = finalDir;
+            v.t = entryT;
+            v.x = pos.x;
+            v.y = pos.y;
+            v.dx = pos.dx;
+            v.dy = pos.dy;
+            v.laneOffset = pos.laneOffset;
+            remaining = remaining >= 0 ? overshoot : -overshoot;
         }
     }
     function pickAircraftKind() {
@@ -667,11 +1028,46 @@ export function createAmbientWorld(options = {}) {
                     p.plazaIndex = bestIdx;
             }
         }
-        // 首次加载城市时预填充一批自然漫步的行人，避免空城等待。
+        // 校验所有存活车辆是否仍在合法道路上且未触碰新建筑。
+        for (const v of vehicles) {
+            if (v.fadingOut)
+                continue;
+            if (pointInObstacle(v.x, v.y, network.obstacles, v.width * 0.45)) {
+                startVehicleFadeOut(v);
+                continue;
+            }
+            let bestId = -1, bestDist = 0.85, bestT = v.t;
+            for (const e of network.edges) {
+                if (!e.isRoad)
+                    continue;
+                const vx = v.x - e.ax, vy = v.y - e.ay;
+                const proj = clamp((vx * e.ux + vy * e.uy) / e.len, 0, 1);
+                const px = e.ax + e.ux * e.len * proj;
+                const py = e.ay + e.uy * e.len * proj;
+                const d = Math.hypot(v.x - px, v.y - py);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestId = e.id;
+                    bestT = proj;
+                }
+            }
+            if (bestId < 0)
+                startVehicleFadeOut(v);
+            else {
+                v.edgeId = bestId;
+                v.t = bestT;
+            }
+        }
+        // 首次加载城市时预填充一批自然漫步的行人与道路车辆，避免空城等待。
         if (!pedestrians.length && scrubSuppressTimer <= 0) {
             const initial = Math.min(targetPedCount(), Math.max(4, Math.floor(targetPedCount() * 0.65)));
             for (let i = 0; i < initial; i++)
                 spawnPedestrian(true);
+        }
+        if (!vehicles.length && scrubSuppressTimer <= 0) {
+            const initialV = Math.min(targetVehicleCount(), Math.max(2, Math.floor(targetVehicleCount() * 0.6)));
+            for (let i = 0; i < initialV; i++)
+                spawnVehicle(undefined, true);
         }
         // 抬升现有飞行器的最低安全巡航高度，确保新长高的大楼绝不会被穿模。
         for (const c of aircraft) {
@@ -764,6 +1160,49 @@ export function createAmbientWorld(options = {}) {
                 pedSpawnTimer = 0.35 + rand() * 0.75;
             }
         }
+        // 更新道路汽车（礼让行人、保持车距、绝不穿楼、渐变进出）。
+        for (let i = vehicles.length - 1; i >= 0; i--) {
+            const v = vehicles[i];
+            v.age += dt;
+            if (v.fadingOut) {
+                v.fadeOutElapsed += dt;
+                const k = clamp(v.fadeOutElapsed / 0.26, 0, 1);
+                v.alpha = v.fadeOutStartAlpha * (1 - smoothstep(k));
+                if (k >= 1)
+                    vehicles.splice(i, 1);
+                continue;
+            }
+            if (v.age >= v.life) {
+                vehicles.splice(i, 1);
+                continue;
+            }
+            const inA = smoothstep(v.age / v.fadeInDur);
+            const outA = smoothstep((v.life - v.age) / v.fadeOutDur);
+            v.alpha = Math.min(inA, outA);
+            const limitFactor = vehicleSpeedFactor(v);
+            const targetSpd = v.maxSpeed * speedScale * limitFactor;
+            const accel = limitFactor < 0.25 ? 10 : 4.2;
+            v.speed += (targetSpd - v.speed) * Math.min(1, dt * accel);
+            if (limitFactor <= 0.05) {
+                v.yieldTime += dt;
+                if (v.yieldTime > 4.5)
+                    startVehicleFadeOut(v);
+            }
+            else {
+                v.yieldTime = 0;
+            }
+            const signedMove = v.speed * dt + (limitFactor > 0.2 ? scrubStep * 1.35 : 0);
+            if (Math.abs(signedMove) > 1e-4)
+                advanceVehicle(v, signedMove);
+        }
+        if (scrubSuppressTimer <= 0) {
+            vehSpawnTimer -= dt;
+            const vGoal = targetVehicleCount();
+            if (vehSpawnTimer <= 0 && vehicles.length < vGoal) {
+                spawnVehicle(undefined, false);
+                vehSpawnTimer = 0.7 + rand() * 1.2;
+            }
+        }
         // 更新高空飞行器。
         const craftScale = timelinePlaying ? 2.0 : 1.0;
         for (let i = aircraft.length - 1; i >= 0; i--) {
@@ -807,13 +1246,13 @@ export function createAmbientWorld(options = {}) {
             if (u >= 1)
                 aircraft.splice(i, 1);
         }
-        // 每隔 10~22 秒定时生成一架飞行器（首次在约 3.5 秒时出现）。
+        // 每隔 15~33 秒定时生成一架飞行器（较此前 10~22 秒频率降低三分之一；首次约 5 秒时出现）。
         if (network.obstacles.length || network.edges.length) {
             aircraftSpawnTimer -= dt;
             if (aircraftSpawnTimer <= 0) {
                 if (aircraft.length < maxAircraft)
                     spawnAircraft();
-                aircraftSpawnTimer = 10 + rand() * 12;
+                aircraftSpawnTimer = AIRCRAFT_MIN_INTERVAL + rand() * (AIRCRAFT_MAX_INTERVAL - AIRCRAFT_MIN_INTERVAL);
             }
         }
     }
@@ -823,12 +1262,15 @@ export function createAmbientWorld(options = {}) {
         setTimelinePlaying,
         onTimelineScrub,
         spawnAircraft,
+        spawnVehicle,
         spawnPedestrian,
         get pedestrians() { return pedestrians; },
+        get vehicles() { return vehicles; },
         get aircraft() { return aircraft; },
         get network() { return network; },
         reset() {
             pedestrians.length = 0;
+            vehicles.length = 0;
             aircraft.length = 0;
             scrubImpulse = 0;
             scrubSuppressTimer = 0;

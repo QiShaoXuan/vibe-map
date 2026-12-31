@@ -1,7 +1,7 @@
 // VibeMap 架构图鉴与评分体系说明弹窗。
 // 与源码阅读弹窗（reader.ts）共用一致的建筑图纸视觉语言，支持浅色 ARCHIVAL RAG 与深色 DEEP CYANOTYPE。
 import { building, family, styleColor } from "../city/architecture.js";
-import { aircraftGeometry } from "../city/ambient.js";
+import { aircraftGeometry, vehicleGeometry } from "../city/ambient.js";
 import { resolvePalette } from "../city/palette.js";
 export const ARCH_CATALOG = [
     { key: 'glass', name: '玻璃幕墙', code: 'SKIN', sampleLang: 'TypeScript', languages: 'TypeScript / TSX / Vue / Svelte / CSS / HTML', desc: '通透玻璃立面与收分腰线，可透视内部核心筒与楼层彩条；高层带斜撑与塔冠。' },
@@ -333,8 +333,102 @@ function renderLinksVfxTab(theme = 'light') {
         card.append(preview, info);
         craftGrid.append(card);
     }
-    wrap.append(el('p', 'vg-lead', '城市动态配景（可在 ⌘K → 图层和剖切中开关）：行人严格沿道路人行道与广场喷泉环漫步、绝不穿楼，进出采用平滑渐变；每隔 10–22 秒有 4 种建筑图纸风 3D 飞行器渐入掠过天空并投射柔和地面影子，全部自动适配浅色与深色蓝图。'), craftGrid);
+    const vehGrid = el('div', 'vg-arch-grid');
+    for (const [kind, name, code, desc] of [
+        ['sedan', '经典三厢轿车', 'SEDAN', '标准三厢轮廓，靠右沿道路车道行驶并主动礼让行人。'],
+        ['hatchback', '紧凑掀背车', 'HATCHBACK', '短轴高舱两厢造型，穿梭于城市街区干道与支路。'],
+        ['coupe', '流线轿跑', 'COUPE', '低矮宽体溜背与中线涂装，带前后车灯细节。'],
+        ['bus', '城市巴士', 'CITY BUS', '修长车厢、连续水平窗带与车顶机组，缓速平稳行驶。'],
+        ['truck', '厢式货车', 'BOX TRUCK', '独立前驾驶室与高挑货厢，清晰区分货运流线。'],
+    ]) {
+        const card = el('div', 'vg-arch');
+        const preview = el('div', 'vg-preview vg-preview-craft');
+        preview.innerHTML = renderVehicleSvg(kind, theme);
+        const info = el('div', 'vg-arch-info');
+        const head = el('div', 'vg-arch-head');
+        const left = el('span', '');
+        left.append(el('strong', '', name + ' '), el('span', 'vg-arch-code', code));
+        head.append(left);
+        info.append(head, el('div', 'vg-arch-desc', desc));
+        card.append(preview, info);
+        vehGrid.append(card);
+    }
+    wrap.append(el('p', 'vg-lead', '城市动态配景（可在 ⌘K → 图层和剖切中开关）：行人严格沿道路人行道与广场喷泉环漫步、绝不穿楼；5 种建筑图纸风 3D 汽车仅沿真实道路靠右行驶并主动礼让行人；每隔 15–33 秒有 4 种 3D 飞行器渐入掠过天空，全部自动适配浅色与深色蓝图。'), vehGrid, craftGrid);
     return wrap;
+}
+/** 用真实 3D 汽车几何引擎为 5 种车辆渲染浅/深主题 SVG 缩略图。 */
+export function renderVehicleSvg(kind, theme = 'light') {
+    const pal = resolvePalette(theme);
+    const dims = {
+        sedan: [2.6, 1.0],
+        hatchback: [2.1, 0.98],
+        coupe: [2.7, 1.06],
+        bus: [3.6, 1.15],
+        truck: [3.1, 1.12],
+    };
+    const [length, width] = dims[kind];
+    const sample = {
+        id: 1, kind, edgeId: 0, dir: 1, t: 0.5, laneOffset: 0,
+        x: 0, y: 0, dx: 0.88, dy: 0.475,
+        length, width, maxSpeed: 2, speed: 2,
+        age: 2, life: 20, fadeInDur: 1, fadeOutDur: 1,
+        fadingOut: false, fadeOutElapsed: 0, fadeOutStartAlpha: 1,
+        yieldTime: 0, alpha: 1, variant: (kind === 'coupe' ? 1 : kind === 'bus' ? 0 : 2),
+    };
+    const dl = Math.hypot(sample.dx, sample.dy);
+    sample.dx /= dl;
+    sample.dy /= dl;
+    const geom = vehicleGeometry(sample);
+    const yaw = Math.PI / 4, pitch = Math.atan(Math.SQRT1_2);
+    const co = Math.cos(yaw), si = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const proj = ([x, y, z]) => [
+        x * co - y * si,
+        (x * si + y * co) * sp - z * cp,
+    ];
+    const allPts = [];
+    const sh = geom.shadow.map(proj);
+    allPts.push(...sh);
+    const fills = geom.fills.map(f => {
+        const ps = f.points.map(proj);
+        allPts.push(...ps);
+        return { d: 'M' + ps.map(p => p[0].toFixed(2) + ' ' + p[1].toFixed(2)).join(' L') + 'Z', shade: f.shade };
+    });
+    const strokes = geom.strokes.map(st => {
+        const ps = st.points.map(proj);
+        allPts.push(...ps);
+        return { d: 'M' + ps.map(p => p[0].toFixed(2) + ' ' + p[1].toFixed(2)).join(' L') + (st.closed ? 'Z' : ''), width: st.width, accent: st.accent };
+    });
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const [x, y] of allPts) {
+        if (x < minX)
+            minX = x;
+        if (x > maxX)
+            maxX = x;
+        if (y < minY)
+            minY = y;
+        if (y > maxY)
+            maxY = y;
+    }
+    const padX = Math.max(0.45, (maxX - minX) * 0.18);
+    const padY = Math.max(0.45, (maxY - minY) * 0.24);
+    const vbW = Math.max(1, maxX - minX + padX * 2);
+    const vbH = Math.max(1, maxY - minY + padY * 2);
+    const sw = vbW / 74;
+    const amb = pal.ambient;
+    const accent = amb.vehAccents[sample.variant];
+    const fillMap = { top: amb.vehBodyTop, side: amb.vehBodySide, glass: amb.vehGlass, accent };
+    const shD = 'M' + sh.map(p => p[0].toFixed(2) + ' ' + p[1].toFixed(2)).join(' L') + 'Z';
+    const out = [
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${(minX - padX).toFixed(2)} ${(minY - padY).toFixed(2)} ${vbW.toFixed(2)} ${vbH.toFixed(2)}" stroke-linejoin="round" stroke-linecap="round">`,
+        `<path d="${shD}" fill="${pal.shadow}" stroke="none"/>`,
+    ];
+    for (const f of fills)
+        out.push(`<path d="${f.d}" fill="${fillMap[f.shade]}" stroke="none"/>`);
+    for (const st of strokes) {
+        out.push(`<path d="${st.d}" fill="none" stroke="${st.accent ? accent : amb.vehInk}" stroke-width="${(st.width * sw * 0.95).toFixed(3)}"/>`);
+    }
+    out.push('</svg>');
+    return out.join('');
 }
 /** 用真实 3D 飞行器几何引擎为 4 种飞行器渲染浅/深主题 SVG 缩略图。 */
 export function renderAircraftSvg(kind, theme = 'light') {

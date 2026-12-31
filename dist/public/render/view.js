@@ -5,7 +5,7 @@ import { flight, framing, overview, zoomPercent, zoomPitch, orbitStep, releaseOr
 import { building, fileOrder, family } from "../city/architecture.js";
 import { layout, heightFor, measure } from "../city/layout.js";
 import { resolvePalette } from "../city/palette.js";
-import { aircraftGeometry, createAmbientWorld } from "../city/ambient.js";
+import { aircraftGeometry, createAmbientWorld, vehicleGeometry } from "../city/ambient.js";
 const clamp = (x, l, h) => Math.min(h, Math.max(l, x));
 const escape = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const yaw = Math.PI / 4, pitch = Math.atan(Math.SQRT1_2);
@@ -610,6 +610,44 @@ export function city(canvas, handlers) {
         path([pt(swing * .85, -.11, .42), pt(0, 0, .66), pt(-swing * .85, .11, .44)], null, inkA, clamp(.055 * scalePx, .62, 1.05));
         ctx.restore();
     }
+    function drawVehicle(v) {
+        if (v.alpha <= .02)
+            return;
+        const [sx, sy] = project([v.x, v.y, 0]);
+        if (sx < -40 || sx > W + 40 || sy < -40 || sy > H + 40)
+            return;
+        const p = pal(), amb = p.ambient;
+        const geom = vehicleGeometry(v);
+        const accent = amb.vehAccents[v.variant] || amb.vehAccents[0];
+        ctx.save();
+        ctx.globalAlpha *= v.alpha;
+        // 车底柔和投影。
+        path(geom.shadow.map(project), p.shadow, null, 0, [], true);
+        const fillMap = {
+            top: amb.vehBodyTop,
+            side: amb.vehBodySide,
+            glass: amb.vehGlass,
+            accent,
+        };
+        for (const f of geom.fills) {
+            path(f.points.map(project), fillMap[f.shade], null, 0, [], true);
+        }
+        const lineScale = clamp(s / 12, .6, 1.25);
+        for (const st of geom.strokes) {
+            path(st.points.map(project), null, st.accent ? accent : amb.vehInk, st.width * lineScale, [], !!st.closed);
+        }
+        // 车头灯与尾灯细微光点（深色蓝图模式下增强道路流光质感）。
+        const dotR = clamp(s * .055, .85, 1.8);
+        for (const hpt of geom.headlights) {
+            const [hx, hy] = project(hpt);
+            circle2d(hx, hy, dotR, amb.vehHeadlight, null, 0);
+        }
+        for (const tpt of geom.taillights) {
+            const [tx, ty] = project(tpt);
+            circle2d(tx, ty, dotR * .88, amb.vehTaillight, null, 0);
+        }
+        ctx.restore();
+    }
     function drawAircraftShadow(craft) {
         if (craft.alpha <= .02)
             return;
@@ -993,13 +1031,28 @@ export function city(canvas, handlers) {
             }
             ctx.globalAlpha = 1;
         }
-        const sortedPeds = (!svg && settings.ambient && s > 6.5 && ambient.pedestrians.length)
-            ? ambient.pedestrians.slice().sort((a, b) => depth(a) - depth(b)) : [];
-        let pedIdx = 0;
+        // 将动态行人与道路汽车统一按深度穿插进楼体绘制队列，实现真实的楼前经过/楼后遮挡。
+        const streetActors = [];
+        if (!svg && settings.ambient) {
+            if (s > 6.5)
+                for (const ped of ambient.pedestrians)
+                    streetActors.push({ kind: 'ped', d: depth(ped), item: ped });
+            if (s > 4.2)
+                for (const veh of ambient.vehicles)
+                    streetActors.push({ kind: 'veh', d: depth(veh), item: veh });
+            streetActors.sort((a, b) => a.d - b.d);
+        }
+        let actorIdx = 0;
+        const drawActor = (a) => {
+            if (a.kind === 'ped')
+                drawPedestrian(a.item, s);
+            else
+                drawVehicle(a.item);
+        };
         for (const b of ordered) {
             const bd = depth(b);
-            while (pedIdx < sortedPeds.length && depth(sortedPeds[pedIdx]) < bd) {
-                drawPedestrian(sortedPeds[pedIdx++], s);
+            while (actorIdx < streetActors.length && streetActors[actorIdx].d < bd) {
+                drawActor(streetActors[actorIdx++]);
             }
             if (b === active)
                 continue;
@@ -1020,8 +1073,8 @@ export function city(canvas, handlers) {
             if (active && svg)
                 svg.push('</g>');
         }
-        while (pedIdx < sortedPeds.length) {
-            drawPedestrian(sortedPeds[pedIdx++], s);
+        while (actorIdx < streetActors.length) {
+            drawActor(streetActors[actorIdx++]);
         }
         if (active) {
             if (!svg)
@@ -1543,7 +1596,7 @@ export function city(canvas, handlers) {
             if (settings.ambient)
                 repaint();
         },
-        ambientInfo() { return { pedestrians: ambient.pedestrians.length, aircraft: ambient.aircraft.map(c => ({ kind: c.kind, z: c.z, alpha: c.alpha })) }; },
+        ambientInfo() { return { pedestrians: ambient.pedestrians.length, vehicles: ambient.vehicles.length, aircraft: ambient.aircraft.map(c => ({ kind: c.kind, z: c.z, alpha: c.alpha })) }; },
         clearEvents() { pulses.length = 0; activityGlow.clear(); repaint(); },
         event(e) {
             const id = activityTarget(data, e.path);

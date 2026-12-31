@@ -2,11 +2,16 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   AIRCRAFT_KINDS,
+  AIRCRAFT_MAX_INTERVAL,
+  AIRCRAFT_MIN_INTERVAL,
   BUILDING_CLEARANCE,
+  VEHICLE_KINDS,
   aircraftGeometry,
   buildWalkNetwork,
   createAmbientWorld,
+  pointHitsVehicle,
   pointInObstacle,
+  vehicleGeometry,
 } from '../../src/city/ambient.ts'
 import { layout } from '../../src/city/layout.ts'
 import { model } from '../../src/scoring/model.ts'
@@ -180,4 +185,86 @@ test('4 种建筑制图风飞行器定时巡航、高空无碰撞、渐变进出
   assert.ok(sawFadeIn && sawPeak && sawFadeOut, '飞行器应完整经历淡入 -> 巡航 -> 淡出')
   assert.equal(world.aircraft.some(c => c.id === gid), false, '飞离天空后应自动回收')
   assert.ok(BUILDING_CLEARANCE > 0)
+})
+
+test('5 种汽车模型仅沿真实道路行驶，主动礼让行人且零碰撞，无路小仓不生成汽车', () => {
+  const { plan, towers } = sampleCity()
+  const net = buildWalkNetwork(plan, towers)
+  assert.equal(VEHICLE_KINDS.length, 5)
+
+  const world = createAmbientWorld({ seed: 2026, maxPedestrians: 24, maxVehicles: 12 })
+  world.syncCity(plan, towers)
+  assert.ok(world.vehicles.length > 0, '有道路的城市应自动生成车辆')
+
+  // 逐一验证 5 种车型的 3D 几何、车灯与阴影。
+  for (const kind of VEHICLE_KINDS) {
+    const v = world.spawnVehicle(kind, false)
+    assert.ok(v, `应可生成 ${kind} 车型`)
+    const geom = vehicleGeometry(v)
+    assert.ok(geom.fills.length >= 10, `${kind} 应包含多层 3D 车体与座舱面`)
+    assert.ok(geom.strokes.length >= 6, `${kind} 应包含轮廓线`)
+    assert.equal(geom.headlights.length, 2, `${kind} 应有一对前灯`)
+    assert.equal(geom.taillights.length, 2, `${kind} 应有一对尾灯`)
+    assert.equal(geom.shadow.length, 4, `${kind} 应有车底阴影`)
+  }
+
+  // 连续 400 帧混合仿真：校验所有车辆严格位于真实道路上，不碰建筑、不撞行人、不互相重叠。
+  for (let i = 0; i < 400; i++) {
+    world.step(0.05)
+    for (const v of world.vehicles) {
+      const edge = world.network.edges[v.edgeId]
+      assert.ok(edge && edge.isRoad, '汽车只能在真实道路（isRoad）上行驶')
+      assert.equal(pointInObstacle(v.x, v.y, net.obstacles), false, '汽车绝不能碰撞建筑')
+      for (const p of world.pedestrians) {
+        if (p.alpha <= 0.02 || v.alpha <= 0.02) continue
+        assert.equal(
+          pointHitsVehicle(p.x, p.y, v, 0.02),
+          false,
+          `汽车 #${v.id}(${v.kind}) 不应与行人 #${p.id} 发生碰撞`
+        )
+      }
+    }
+  }
+
+  // 显式礼让测试：在迎面驶来的汽车正前方放置一名行人，汽车应主动减速刹停而不撞上。
+  const testWorld = createAmbientWorld({ seed: 77, maxPedestrians: 0, maxVehicles: 0 })
+  testWorld.syncCity(plan, towers)
+  testWorld.reset()
+  const car = testWorld.spawnVehicle('sedan', true)
+  assert.ok(car)
+  car.alpha = 1
+  const blocker = testWorld.spawnPedestrian(true)
+  assert.ok(blocker)
+  blocker.alpha = 1
+  blocker.pauseLeft = 10
+  blocker.x = car.x + car.dx * (car.length * 0.5 + 0.55)
+  blocker.y = car.y + car.dy * (car.length * 0.5 + 0.55)
+  for (let i = 0; i < 30; i++) {
+    testWorld.step(0.05)
+    assert.equal(pointHitsVehicle(blocker.x, blocker.y, car, 0.02), false, '礼让刹停过程中不得撞到前方行人')
+  }
+  assert.ok(car.speed < 0.25, '检测到前方行人时汽车应主动刹停')
+
+  // 无道路的极小单楼仓库：只生成步道行人，绝不生成汽车。
+  const tinyData = model({ files: [{ path: 'solo/app.ts', loc: 120, language: 'TypeScript' }], edges: [] })
+  const tinyPlan = layout(tinyData.buildings, null, 'tiny-repo')
+  const tinyTowers = tinyData.buildings.map(b => ({ ...b, ...tinyPlan.lots.get(b.id)! }))
+  const tinyWorld = createAmbientWorld({ seed: 11 })
+  tinyWorld.syncCity(tinyPlan, tinyTowers)
+  assert.equal(tinyWorld.vehicles.length, 0, '无真实道路的小仓库不应生成汽车')
+  assert.equal(tinyWorld.spawnVehicle('sedan'), null)
+})
+
+test('飞行器刷新频率较原版 10~22 秒降低三分之一至 15~33 秒', () => {
+  assert.equal(AIRCRAFT_MIN_INTERVAL, 15)
+  assert.equal(AIRCRAFT_MAX_INTERVAL, 33)
+  const { plan, towers } = sampleCity()
+  const world = createAmbientWorld({ seed: 55, firstAircraftDelay: 1.0, maxAircraft: 2 })
+  world.syncCity(plan, towers)
+  // 1.2 秒后出现首架飞行器
+  for (let i = 0; i < 12; i++) world.step(0.1)
+  assert.equal(world.aircraft.length, 1)
+  // 接下来的 14 秒内不应刷出第二架（最短间隔 15 秒）
+  for (let i = 0; i < 140; i++) world.step(0.1)
+  assert.ok(world.aircraft.length <= 1, '14 秒内不应提前刷出第二架飞行器')
 })
