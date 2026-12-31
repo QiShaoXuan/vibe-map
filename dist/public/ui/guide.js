@@ -374,7 +374,8 @@ export function renderVehicleSvg(kind, theme = 'light') {
     };
     const [length, width] = dims[kind];
     const sample = {
-        id: 1, kind, edgeId: 0, dir: 1, t: 0.5, laneOffset: 0,
+        id: 1, kind, phase: 'travel', portal: null, portalT: 0,
+        edgeId: 0, dir: 1, t: 0.5, laneOffset: 0,
         route: null, routeStep: 0,
         x: 0, y: 0, dx: 0.88, dy: 0.475,
         length, width, maxSpeed: 2, speed: 2, pedalPhase: 0.6,

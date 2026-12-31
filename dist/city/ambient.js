@@ -40,18 +40,22 @@ function hashPair(a, b) {
         h = Math.imul(h ^ b.charCodeAt(i), 0x01000193);
     return h >>> 0;
 }
-export function pointInObstacle(x, y, obstacles, pad = 0) {
+export function pointInObstacle(x, y, obstacles, pad = 0, excludeBuildingId) {
     for (let i = 0; i < obstacles.length; i++) {
         const o = obstacles[i];
+        if (excludeBuildingId && o.id === excludeBuildingId)
+            continue;
         if (x >= o.minX - pad && x <= o.maxX + pad && y >= o.minY - pad && y <= o.maxY + pad)
             return true;
     }
     return false;
 }
-export function segmentHitsObstacle(ax, ay, bx, by, obstacles, pad = 0) {
+export function segmentHitsObstacle(ax, ay, bx, by, obstacles, pad = 0, excludeBuildingId) {
     const dx = bx - ax, dy = by - ay;
     for (let i = 0; i < obstacles.length; i++) {
         const o = obstacles[i];
+        if (excludeBuildingId && o.id === excludeBuildingId)
+            continue;
         const minX = o.minX - pad, maxX = o.maxX + pad;
         const minY = o.minY - pad, maxY = o.maxY + pad;
         let t0 = 0, t1 = 1;
@@ -79,6 +83,154 @@ export function segmentHitsObstacle(ax, ay, bx, by, obstacles, pad = 0) {
         }
     }
     return false;
+}
+/** 计算建筑面向道路的出入口通道（室内起止点 -> 建筑门面 -> 道路车道接入点）。 */
+export function buildBuildingPortal(b, roadX, roadY, inset, obstacles, lateralShift = 0) {
+    const hw = Math.max(0.25, b.w * 0.5);
+    const hd = Math.max(0.25, b.d * 0.5);
+    const vx = roadX - b.x;
+    const vy = roadY - b.y;
+    let doorX = b.x, doorY = b.y, outX = 0, outY = 0, maxInset = 0.25;
+    if (Math.abs(vx) / hw >= Math.abs(vy) / hd) {
+        outX = vx >= 0 ? 1 : -1;
+        outY = 0;
+        doorX = b.x + outX * hw;
+        const shift = hd >= 0.55 ? lateralShift * outX : 0;
+        doorY = clamp(roadY + shift, b.y - hd * 0.72, b.y + hd * 0.72);
+        maxInset = hw * 0.88;
+    }
+    else {
+        outX = 0;
+        outY = vy >= 0 ? 1 : -1;
+        const shift = hw >= 0.55 ? -lateralShift * outY : 0;
+        doorX = clamp(roadX + shift, b.x - hw * 0.72, b.x + hw * 0.72);
+        doorY = b.y + outY * hd;
+        maxInset = hd * 0.88;
+    }
+    const bid = b.id ?? `${b.x.toFixed(2)},${b.y.toFixed(2)}`;
+    const actualInset = clamp(inset, 0.22, Math.max(0.22, maxInset));
+    const inX = doorX - outX * actualInset;
+    const inY = doorY - outY * actualInset;
+    // 校验门面到道路接入点之间无其他建筑遮挡。
+    const checkStartX = doorX + outX * 0.04;
+    const checkStartY = doorY + outY * 0.04;
+    if (segmentHitsObstacle(checkStartX, checkStartY, roadX, roadY, obstacles, 0.04, b.id))
+        return null;
+    const len = Math.hypot(roadX - inX, roadY - inY);
+    if (len < 0.30 || len > 7.5)
+        return null;
+    return {
+        buildingId: bid,
+        bx: b.x,
+        by: b.y,
+        inX,
+        inY,
+        doorX,
+        doorY,
+        roadX,
+        roadY,
+        outX,
+        outY,
+        len,
+    };
+}
+/** 3D 半空间门面裁切：仅保留位于建筑门面外侧的顶点，使车辆/骑行者真实地从建筑墙体内部进出。 */
+function clipPolygonToPortal(pts, portal) {
+    const { doorX, doorY, outX, outY } = portal;
+    const signed = (p) => (p[0] - doorX) * outX + (p[1] - doorY) * outY;
+    const out = [];
+    const n = pts.length;
+    if (n < 3)
+        return out;
+    for (let i = 0; i < n; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % n];
+        const da = signed(a), db = signed(b);
+        if (da >= 0)
+            out.push(a);
+        if ((da >= 0) !== (db >= 0)) {
+            const denom = da - db;
+            const t = Math.abs(denom) > 1e-9 ? da / denom : 0.5;
+            out.push([
+                a[0] + (b[0] - a[0]) * t,
+                a[1] + (b[1] - a[1]) * t,
+                a[2] + (b[2] - a[2]) * t,
+            ]);
+        }
+    }
+    return out.length >= 3 ? out : [];
+}
+function clipPolylineToPortal(pts, closed, portal) {
+    const { doorX, doorY, outX, outY } = portal;
+    const signed = (p) => (p[0] - doorX) * outX + (p[1] - doorY) * outY;
+    const n = pts.length;
+    if (n < 2)
+        return [];
+    const segCount = closed ? n : n - 1;
+    const pieces = [];
+    let current = null;
+    const pushPt = (p) => {
+        if (!current)
+            current = [p];
+        else {
+            const last = current[current.length - 1];
+            if (Math.hypot(p[0] - last[0], p[1] - last[1], p[2] - last[2]) > 1e-5)
+                current.push(p);
+        }
+    };
+    const flush = () => {
+        if (current && current.length >= 2)
+            pieces.push(current);
+        current = null;
+    };
+    for (let i = 0; i < segCount; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % n];
+        const da = signed(a), db = signed(b);
+        if (da >= 0 && db >= 0) {
+            pushPt(a);
+            pushPt(b);
+        }
+        else if (da >= 0 && db < 0) {
+            const t = da / (da - db);
+            pushPt(a);
+            pushPt([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+            flush();
+        }
+        else if (da < 0 && db >= 0) {
+            const t = da / (da - db);
+            flush();
+            pushPt([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+            pushPt(b);
+        }
+        else {
+            flush();
+        }
+    }
+    flush();
+    return pieces;
+}
+function clipVehicleGeometryToPortal(geom, portal) {
+    const { doorX, doorY, outX, outY } = portal;
+    const insideOut = (p) => (p[0] - doorX) * outX + (p[1] - doorY) * outY >= 0;
+    const fills = [];
+    for (const f of geom.fills) {
+        const clipped = clipPolygonToPortal(f.points, portal);
+        if (clipped.length >= 3)
+            fills.push({ points: clipped, shade: f.shade });
+    }
+    const strokes = [];
+    for (const st of geom.strokes) {
+        const pieces = clipPolylineToPortal(st.points, !!st.closed, portal);
+        for (const pts of pieces) {
+            strokes.push({ points: pts, width: st.width, closed: false, accent: st.accent });
+        }
+    }
+    const shadow = clipPolygonToPortal(geom.shadow, portal);
+    const headlights = geom.headlights.filter(insideOut);
+    const taillights = geom.taillights.filter(insideOut);
+    const riderHead = geom.riderHead && insideOut(geom.riderHead) ? geom.riderHead : undefined;
+    return { fills, strokes, shadow, headlights, taillights, riderHead };
 }
 function nearestRoadAnchor(bx, by, edges) {
     let bestId = -1, bestT = 0.5, bestDist = Infinity, bestX = bx, bestY = by;
@@ -425,7 +577,16 @@ export function buildWalkNetwork(plan, buildings, links = []) {
         }
     }
     const routes = buildDependencyRoutes(nodes, edges, buildings, links);
-    return { nodes, edges, plazas, obstacles, routes, bounds: { minX, maxX, minY, maxY }, maxHeight };
+    return {
+        nodes,
+        edges,
+        plazas,
+        obstacles,
+        buildings: buildings.map(b => ({ ...b })),
+        routes,
+        bounds: { minX, maxX, minY, maxY },
+        maxHeight,
+    };
 }
 /** 生成 4 种建筑制图风 3D 飞行器的局部->世界几何与地面投影。 */
 export function aircraftGeometry(craft) {
@@ -544,8 +705,15 @@ function pushVehicleBox(pt, x0, x1, hw, z0, z1, topShade, sideShade, fills, stro
     fills.push({ points: sideL, shade: sideShade }, { points: sideR, shade: sideShade }, { points: back, shade: sideShade }, { points: front, shade: sideShade }, { points: top, shade: topShade });
     strokes.push({ points: top, width: strokeWidth, closed: true, accent: accentStroke }, { points: front, width: strokeWidth * 0.85, closed: true }, { points: back, width: strokeWidth * 0.85, closed: true }, { points: [pt(x1, -hw, z0), pt(x0, -hw, z0)], width: strokeWidth * 0.75 }, { points: [pt(x1, hw, z0), pt(x0, hw, z0)], width: strokeWidth * 0.75 });
 }
-/** 生成 5 种汽车（轿车/掀背车/轿跑/SUV/厢式货车）与 3 种骑行者（骑车/摩托/摩托送货）的 3D 几何。 */
+/** 生成 5 种汽车（轿车/掀背车/轿跑/SUV/厢式货车）与 3 种骑行者（骑车/摩托/摩托送货）的 3D 几何（含建筑门面半空间裁切）。 */
 export function vehicleGeometry(v) {
+    const geom = rawVehicleGeometry(v);
+    if (v.portal && (v.phase === 'exiting' || v.phase === 'entering')) {
+        return clipVehicleGeometryToPortal(geom, v.portal);
+    }
+    return geom;
+}
+function rawVehicleGeometry(v) {
     const { x, y, dx, dy, length, width, kind, pedalPhase } = v;
     const rx = -dy, ry = dx;
     const hl = length * 0.5, hw = width * 0.5;
@@ -647,10 +815,11 @@ export function createAmbientWorld(options = {}) {
     const maxAircraft = options.maxAircraft ?? 2;
     const firstAircraftDelay = options.firstAircraftDelay ?? 5.0;
     let network = {
-        nodes: [], edges: [], plazas: [], obstacles: [], routes: [],
+        nodes: [], edges: [], plazas: [], obstacles: [], buildings: [], routes: [],
         bounds: { minX: -10, maxX: 10, minY: -10, maxY: 10 },
         maxHeight: 6,
     };
+    let buildingById = new Map();
     const pedestrians = [];
     const vehicles = [];
     const aircraft = [];
@@ -703,11 +872,56 @@ export function createAmbientWorld(options = {}) {
         }
         return list[0];
     }
+    function portalOutDist(x, y, portal) {
+        return (x - portal.doorX) * portal.outX + (y - portal.doorY) * portal.outY;
+    }
+    function isVehicleHiddenInside(v) {
+        if (!v.portal || v.phase === 'travel')
+            return false;
+        return portalOutDist(v.x, v.y, v.portal) < -v.length * 0.45;
+    }
+    function isPedHiddenInside(p) {
+        if (!p.portal || p.phase === 'travel')
+            return false;
+        return portalOutDist(p.x, p.y, p.portal) < -0.04;
+    }
+    function findNearbyBuildingPortal(roadX, roadY, inset, preferredId, lateralShift = 0) {
+        if (preferredId) {
+            const pref = buildingById.get(preferredId);
+            if (pref && Math.hypot(pref.x - roadX, pref.y - roadY) <= 6.5) {
+                const portal = buildBuildingPortal(pref, roadX, roadY, inset, network.obstacles, lateralShift);
+                if (portal)
+                    return portal;
+            }
+        }
+        let best = null;
+        let bestDist = 5.5;
+        for (let i = 0; i < network.buildings.length; i++) {
+            const b = network.buildings[i];
+            const d = Math.hypot(b.x - roadX, b.y - roadY);
+            if (d >= bestDist)
+                continue;
+            const portal = buildBuildingPortal(b, roadX, roadY, inset, network.obstacles, lateralShift);
+            if (portal) {
+                bestDist = d;
+                best = portal;
+            }
+        }
+        return best;
+    }
+    function portalBusyForVehicle(buildingId) {
+        for (let i = 0; i < vehicles.length; i++) {
+            const o = vehicles[i];
+            if (o.portal && o.portal.buildingId === buildingId && o.phase !== 'travel')
+                return true;
+        }
+        return false;
+    }
     /** 行人拥有独立最外侧人行道；仅在过路口目标点已被车身实体占据时短暂止步，既零碰撞又绝不互锁。 */
     function pedBlockedByVehicleBody(px, py) {
         for (let i = 0; i < vehicles.length; i++) {
             const v = vehicles[i];
-            if (v.alpha <= 0.02)
+            if (v.alpha <= 0.02 || isVehicleHiddenInside(v))
                 continue;
             if (pointHitsVehicle(px, py, v, 0.05))
                 return true;
@@ -766,6 +980,32 @@ export function createAmbientWorld(options = {}) {
         v.fadeOutElapsed = 0;
         v.fadeOutStartAlpha = Math.max(0.05, v.alpha);
     }
+    function enterBuildingForPed(p, preferredId) {
+        const portal = findNearbyBuildingPortal(p.x, p.y, 0.45, preferredId, 0.48);
+        if (!portal) {
+            startFadeOut(p);
+            return;
+        }
+        p.phase = 'entering';
+        p.portal = portal;
+        p.portalT = 0;
+        const dx = portal.inX - portal.roadX;
+        const dy = portal.inY - portal.roadY;
+        const dl = Math.hypot(dx, dy) || 1;
+        p.dx = dx / dl;
+        p.dy = dy / dl;
+    }
+    function enterBuildingForVehicle(v, preferredId) {
+        const inset = Math.max(0.50, v.length * 0.72);
+        const portal = findNearbyBuildingPortal(v.x, v.y, inset, preferredId, -0.34);
+        if (!portal) {
+            startVehicleFadeOut(v);
+            return;
+        }
+        v.phase = 'entering';
+        v.portal = portal;
+        v.portalT = 0;
+    }
     function spawnPedestrian(prewarm = false) {
         if (network.routes.length) {
             for (let attempt = 0; attempt < 10; attempt++) {
@@ -778,15 +1018,24 @@ export function createAmbientWorld(options = {}) {
                 if (!edge)
                     continue;
                 const t = prewarm ? st.startT + (st.endT - st.startT) * rand() : st.startT;
-                const side = rand() < 0.5 ? 1 : -1;
+                const fromB = buildingById.get(route.from);
+                const side = fromB
+                    ? (((fromB.x - edge.ax) * edge.nx + (fromB.y - edge.ay) * edge.ny) >= 0 ? 1 : -1)
+                    : (rand() < 0.5 ? 1 : -1);
                 // 靠最外侧独立人行道行走，与机动车道和非机动车道彻底分离。
                 const laneOffset = side * edge.maxOffset * (0.94 + rand() * 0.06);
+                const roadX = edge.ax + (edge.bx - edge.ax) * t + edge.nx * laneOffset;
+                const roadY = edge.ay + (edge.by - edge.ay) * t + edge.ny * laneOffset;
+                const portal = !prewarm ? findNearbyBuildingPortal(roadX, roadY, 0.45, route.from, 0.48) : null;
                 const speed = 0.72 + rand() * 0.45;
-                const life = Math.max(12, (route.totalLen / speed) * 2.2 + 6);
+                const life = Math.max(14, (route.totalLen / speed) * 2.4 + 8);
                 const age = prewarm ? 1.2 + rand() * 2.5 : 0;
                 const ped = {
                     id: nextId++,
                     mode: 'road',
+                    phase: portal ? 'exiting' : 'travel',
+                    portal,
+                    portalT: 0,
                     edgeId: edge.id,
                     dir: st.dir,
                     t,
@@ -799,9 +1048,10 @@ export function createAmbientWorld(options = {}) {
                     angle: 0,
                     radius: 0,
                     angularDir: 1,
-                    x: 0, y: 0,
-                    dx: edge.ux * st.dir,
-                    dy: edge.uy * st.dir,
+                    x: portal ? portal.inX : 0,
+                    y: portal ? portal.inY : 0,
+                    dx: portal ? (portal.roadX - portal.inX) / portal.len : edge.ux * st.dir,
+                    dy: portal ? (portal.roadY - portal.inY) / portal.len : edge.uy * st.dir,
                     speed,
                     stride: rand() * Math.PI * 2,
                     age, life,
@@ -811,6 +1061,10 @@ export function createAmbientWorld(options = {}) {
                     alpha: prewarm ? 1 : 0,
                     variant: Math.floor(rand() * 3),
                 };
+                if (portal) {
+                    pedestrians.push(ped);
+                    return ped;
+                }
                 if (updatePedPosition(ped, false)) {
                     pedestrians.push(ped);
                     return ped;
@@ -835,6 +1089,9 @@ export function createAmbientWorld(options = {}) {
                 const ped = {
                     id: nextId++,
                     mode: 'plaza',
+                    phase: 'travel',
+                    portal: null,
+                    portalT: 0,
                     edgeId: -1, dir: 1, t: 0, laneOffset: 0,
                     route: null, routeStep: 0,
                     plazaIndex, angle, radius, angularDir,
@@ -859,15 +1116,24 @@ export function createAmbientWorld(options = {}) {
             const t = 0.08 + rand() * 0.84;
             const side = rand() < 0.5 ? 1 : -1;
             const laneOffset = side * edge.maxOffset * (0.94 + rand() * 0.06);
+            const roadX = edge.ax + (edge.bx - edge.ax) * t + edge.nx * laneOffset;
+            const roadY = edge.ay + (edge.by - edge.ay) * t + edge.ny * laneOffset;
+            const portal = !prewarm ? findNearbyBuildingPortal(roadX, roadY, 0.45, undefined, 0.48) : null;
             const life = 14 + rand() * 14;
             const age = prewarm ? rand() * (life * 0.55) : 0;
             const ped = {
                 id: nextId++,
                 mode: 'road',
+                phase: portal ? 'exiting' : 'travel',
+                portal,
+                portalT: 0,
                 edgeId: edge.id, dir, t, laneOffset,
                 route: null, routeStep: 0,
                 plazaIndex: -1, angle: 0, radius: 0, angularDir: 1,
-                x: 0, y: 0, dx: edge.ux * dir, dy: edge.uy * dir,
+                x: portal ? portal.inX : 0,
+                y: portal ? portal.inY : 0,
+                dx: portal ? (portal.roadX - portal.inX) / portal.len : edge.ux * dir,
+                dy: portal ? (portal.roadY - portal.inY) / portal.len : edge.uy * dir,
                 speed: 0.65 + rand() * 0.45,
                 stride: rand() * Math.PI * 2,
                 age, life, fadeInDur: 1.0, fadeOutDur: 1.2,
@@ -875,6 +1141,10 @@ export function createAmbientWorld(options = {}) {
                 pauseLeft: 0, alpha: prewarm ? smoothstep(age / 1.0) : 0,
                 variant: Math.floor(rand() * 3),
             };
+            if (portal) {
+                pedestrians.push(ped);
+                return ped;
+            }
             if (updatePedPosition(ped, false)) {
                 pedestrians.push(ped);
                 return ped;
@@ -917,7 +1187,7 @@ export function createAmbientWorld(options = {}) {
             if (nextStepIdx < 0 || nextStepIdx >= route.steps.length) {
                 p.t = targetT;
                 updatePedPosition(p, true);
-                startFadeOut(p);
+                enterBuildingForPed(p, forward ? p.toId : p.fromId);
                 return;
             }
             p.routeStep = nextStepIdx;
@@ -971,7 +1241,7 @@ export function createAmbientWorld(options = {}) {
             if (!candidates.length) {
                 p.t = hitEnd ? 1 : 0;
                 updatePedPosition(p, true);
-                startFadeOut(p);
+                enterBuildingForPed(p);
                 return;
             }
             const curDx = edge.ux * moveDir, curDy = edge.uy * moveDir;
@@ -1048,14 +1318,14 @@ export function createAmbientWorld(options = {}) {
         }
         return n;
     }
-    function vehicleClearAt(v, nx, ny, ndx, ndy, pedPad = 0.05, vehPad = 0.08) {
+    function vehicleClearAt(v, nx, ny, ndx, ndy, pedPad = 0.05, vehPad = 0.08, excludeBuildingId) {
         const hl = v.length * 0.5, hw = v.width * 0.5;
-        if (pointInObstacle(nx, ny, network.obstacles, hw * 0.80))
+        if (pointInObstacle(nx, ny, network.obstacles, excludeBuildingId ? 0 : hw * 0.80, excludeBuildingId))
             return false;
-        // 1. 行人硬防撞：仅拦截真正落入当前车道包络内的行人。
+        // 1. 行人硬防撞：仅拦截真正落入当前车道包络内的外部行人。
         for (let i = 0; i < pedestrians.length; i++) {
             const p = pedestrians[i];
-            if (p.alpha <= 0.02)
+            if (p.alpha <= 0.02 || isPedHiddenInside(p))
                 continue;
             const vx = p.x - nx, vy = p.y - ny;
             const along = Math.abs(vx * ndx + vy * ndy);
@@ -1063,13 +1333,13 @@ export function createAmbientWorld(options = {}) {
             if (along < hl + pedPad && lateral < hw + pedPad)
                 return false;
         }
-        // 2. 车辆/骑行者防重叠：忽略对向车道来车（物理分道已错开，彻底杜绝迎面顶牛）。
+        // 2. 车辆/骑行者防重叠：道路上忽略对向车道来车（物理分道已错开），但建筑出入口通道上严格防迎面重叠。
         for (let i = 0; i < vehicles.length; i++) {
             const o = vehicles[i];
-            if (o.id === v.id)
+            if (o.id === v.id || isVehicleHiddenInside(o))
                 continue;
             const dot = ndx * o.dx + ndy * o.dy;
-            if (dot < -0.5)
+            if (dot < -0.5 && v.phase === 'travel' && o.phase === 'travel')
                 continue;
             const vx = o.x - nx, vy = o.y - ny;
             const along = Math.abs(vx * ndx + vy * ndy);
@@ -1083,17 +1353,17 @@ export function createAmbientWorld(options = {}) {
      * 顺滑防堵车速度规划：
      * - 礼让真正进入自身车道前方的横穿行人；
      * - 同向同车道追近慢车时平滑匹配前车速度（编队匀速跟车，不急刹停死）；
-     * - 忽略对向车道来车；
+     * - 忽略对向车道来车与建筑室内车辆；
      * - 十字路口垂直来车按先入优先礼让（谁离交点更近谁先走）。
      */
-    function desiredVehicleSpeed(v, baseMax) {
+    function desiredVehicleSpeed(v, baseMax, pedsOnly = false) {
         const hl = v.length * 0.5, hw = v.width * 0.5;
         let targetSpeed = baseMax;
         let yielding = false;
-        // 1. 仅礼让真正进入本车道车头前方走廊的行人（车身侧面行人不停，防止与过街行人互锁）。
+        // 1. 仅礼让真正进入本车道车头前方走廊的外部行人（车身侧面行人不停，防止与过街行人互锁）。
         for (let i = 0; i < pedestrians.length; i++) {
             const p = pedestrians[i];
-            if (p.alpha <= 0.02)
+            if (p.alpha <= 0.02 || isPedHiddenInside(p))
                 continue;
             const vx = p.x - v.x, vy = p.y - v.y;
             const along = vx * v.dx + vy * v.dy;
@@ -1106,10 +1376,12 @@ export function createAmbientWorld(options = {}) {
                 yielding = true;
             }
         }
+        if (pedsOnly)
+            return { targetSpeed, yielding };
         const vRider = isRider(v.kind);
         for (let i = 0; i < vehicles.length; i++) {
             const o = vehicles[i];
-            if (o.id === v.id)
+            if (o.id === v.id || isVehicleHiddenInside(o))
                 continue;
             const dot = v.dx * o.dx + v.dy * o.dy;
             // 忽略对向车道来车。
@@ -1197,12 +1469,19 @@ export function createAmbientWorld(options = {}) {
                     continue;
                 const t = prewarm ? st.startT + (st.endT - st.startT) * rand() : st.startT;
                 const pos = vehiclePosOnEdge(edge, t, st.dir, kind);
+                const inset = Math.max(0.50, cfg.length * 0.72);
+                const portal = !prewarm ? findNearbyBuildingPortal(pos.x, pos.y, inset, route.from, 0.34) : null;
+                if (portal && portalBusyForVehicle(portal.buildingId))
+                    continue;
                 const maxSpeed = cfg.speed[0] + rand() * (cfg.speed[1] - cfg.speed[0]);
-                const life = Math.max(12, (route.totalLen / maxSpeed) * 2.5 + 8);
+                const life = Math.max(14, (route.totalLen / maxSpeed) * 2.6 + 10);
                 const age = prewarm ? 1.0 + rand() * 2.0 : 0;
                 const veh = {
                     id: nextId++,
                     kind,
+                    phase: portal ? 'exiting' : 'travel',
+                    portal,
+                    portalT: 0,
                     edgeId: edge.id,
                     dir: st.dir,
                     t,
@@ -1211,7 +1490,10 @@ export function createAmbientWorld(options = {}) {
                     routeStep: stepIdx,
                     fromId: route.from,
                     toId: route.to,
-                    x: pos.x, y: pos.y, dx: pos.dx, dy: pos.dy,
+                    x: portal ? portal.inX : pos.x,
+                    y: portal ? portal.inY : pos.y,
+                    dx: portal ? portal.outX : pos.dx,
+                    dy: portal ? portal.outY : pos.dy,
                     length: cfg.length, width: cfg.width,
                     maxSpeed, speed: maxSpeed, pedalPhase: rand() * Math.PI * 2,
                     age, life, fadeInDur: 0.85, fadeOutDur: 0.95,
@@ -1219,8 +1501,8 @@ export function createAmbientWorld(options = {}) {
                     yieldTime: 0, alpha: prewarm ? 1 : 0,
                     variant: Math.floor(rand() * 3),
                 };
-                // 出生点前方/周边留足 0.85 单位净空。
-                if (vehicleClearAt(veh, veh.x, veh.y, veh.dx, veh.dy, 0.20, 0.85)) {
+                // 出生点道路接入位前方/周边留足 0.85 单位净空。
+                if (vehicleClearAt(veh, pos.x, pos.y, pos.dx, pos.dy, 0.20, 0.85)) {
                     vehicles.push(veh);
                     return veh;
                 }
@@ -1234,15 +1516,25 @@ export function createAmbientWorld(options = {}) {
                 continue;
             const t = 0.12 + rand() * 0.76;
             const pos = vehiclePosOnEdge(edge, t, dir, kind);
+            const inset = Math.max(0.50, cfg.length * 0.72);
+            const portal = !prewarm ? findNearbyBuildingPortal(pos.x, pos.y, inset, undefined, 0.34) : null;
+            if (portal && portalBusyForVehicle(portal.buildingId))
+                continue;
             const life = 16 + rand() * 16;
             const age = prewarm ? rand() * (life * 0.5) : 0;
             const maxSpeed = cfg.speed[0] + rand() * (cfg.speed[1] - cfg.speed[0]);
             const veh = {
                 id: nextId++,
                 kind,
+                phase: portal ? 'exiting' : 'travel',
+                portal,
+                portalT: 0,
                 edgeId: edge.id, dir, t, laneOffset: pos.laneOffset,
                 route: null, routeStep: 0,
-                x: pos.x, y: pos.y, dx: pos.dx, dy: pos.dy,
+                x: portal ? portal.inX : pos.x,
+                y: portal ? portal.inY : pos.y,
+                dx: portal ? portal.outX : pos.dx,
+                dy: portal ? portal.outY : pos.dy,
                 length: cfg.length, width: cfg.width,
                 maxSpeed, speed: maxSpeed, pedalPhase: rand() * Math.PI * 2,
                 age, life, fadeInDur: 0.85, fadeOutDur: 1.0,
@@ -1250,7 +1542,7 @@ export function createAmbientWorld(options = {}) {
                 yieldTime: 0, alpha: prewarm ? smoothstep(age / 0.85) : 0,
                 variant: Math.floor(rand() * 3),
             };
-            if (vehicleClearAt(veh, veh.x, veh.y, veh.dx, veh.dy, 0.20, 0.85)) {
+            if (vehicleClearAt(veh, pos.x, pos.y, pos.dx, pos.dy, 0.20, 0.85)) {
                 vehicles.push(veh);
                 return veh;
             }
@@ -1333,7 +1625,7 @@ export function createAmbientWorld(options = {}) {
                     v.t = targetT;
                     applyVehiclePose(v, pos, true);
                 }
-                startVehicleFadeOut(v);
+                enterBuildingForVehicle(v, forward ? v.toId : v.fromId);
                 return;
             }
             const nextSt = route.steps[nextStepIdx];
@@ -1395,7 +1687,7 @@ export function createAmbientWorld(options = {}) {
                 const pos = vehiclePosOnEdge(edge, v.t, v.dir, v.kind);
                 if (vehicleClearAt(v, pos.x, pos.y, pos.dx, pos.dy))
                     applyVehiclePose(v, pos, true);
-                startVehicleFadeOut(v);
+                enterBuildingForVehicle(v);
                 return;
             }
             const curDx = edge.ux * moveDir, curDy = edge.uy * moveDir;
@@ -1496,10 +1788,22 @@ export function createAmbientWorld(options = {}) {
     }
     function syncCity(plan, buildings, links = []) {
         network = buildWalkNetwork(plan, buildings, links);
+        buildingById = new Map();
+        for (const b of network.buildings) {
+            if (b.id)
+                buildingById.set(b.id, b);
+        }
         const routeByKey = new Map(network.routes.map(r => [r.from + '->' + r.to, r]));
         for (const p of pedestrians) {
             if (p.fadingOut)
                 continue;
+            const excludeId = p.portal && p.phase !== 'travel' ? p.portal.buildingId : undefined;
+            if (p.portal && p.phase !== 'travel') {
+                if (!buildingById.has(p.portal.buildingId) || pointInObstacle(p.x, p.y, network.obstacles, 0, excludeId)) {
+                    startFadeOut(p);
+                }
+                continue;
+            }
             if (pointInObstacle(p.x, p.y, network.obstacles)) {
                 startFadeOut(p);
                 continue;
@@ -1574,6 +1878,13 @@ export function createAmbientWorld(options = {}) {
             if (v.fadingOut)
                 continue;
             const rider = isRider(v.kind);
+            const excludeId = v.portal && v.phase !== 'travel' ? v.portal.buildingId : undefined;
+            if (v.portal && v.phase !== 'travel') {
+                if (!buildingById.has(v.portal.buildingId) || pointInObstacle(v.x, v.y, network.obstacles, v.width * 0.45, excludeId)) {
+                    startVehicleFadeOut(v);
+                }
+                continue;
+            }
             if (pointInObstacle(v.x, v.y, network.obstacles, v.width * 0.45)) {
                 startVehicleFadeOut(v);
                 continue;
@@ -1667,7 +1978,7 @@ export function createAmbientWorld(options = {}) {
             scrubImpulse -= take;
             scrubStep = take;
         }
-        // 1. 更新行人（独立最外侧人行道，畅通不卡死）。
+        // 1. 更新行人（走出建筑 -> 独立最外侧人行道通行 -> 走进目标建筑消失）。
         for (let i = pedestrians.length - 1; i >= 0; i--) {
             const p = pedestrians[i];
             p.age += dt;
@@ -1677,6 +1988,59 @@ export function createAmbientWorld(options = {}) {
                 p.alpha = p.fadeOutStartAlpha * (1 - smoothstep(k));
                 if (k >= 1)
                     pedestrians.splice(i, 1);
+                continue;
+            }
+            if (p.phase === 'exiting' && p.portal) {
+                const portal = p.portal;
+                const stepDist = Math.max(0, p.speed * speedScale * dt + Math.max(0, scrubStep) * 0.85);
+                const nextPT = clamp(p.portalT + stepDist / Math.max(0.25, portal.len), 0, 1);
+                const nx = portal.inX + (portal.roadX - portal.inX) * nextPT;
+                const ny = portal.inY + (portal.roadY - portal.inY) * nextPT;
+                const outDist = portalOutDist(nx, ny, portal);
+                if (outDist <= -0.02 || !pedBlockedByVehicleBody(nx, ny)) {
+                    p.portalT = nextPT;
+                    p.x = nx;
+                    p.y = ny;
+                    p.dx = (portal.roadX - portal.inX) / portal.len;
+                    p.dy = (portal.roadY - portal.inY) / portal.len;
+                    p.stride += stepDist * 7.5;
+                }
+                p.alpha = smoothstep((portalOutDist(p.x, p.y, portal) + 0.05) / 0.22);
+                if (p.portalT >= 1) {
+                    p.phase = 'travel';
+                    p.portal = null;
+                    p.alpha = 1;
+                    const edge = network.edges[p.edgeId];
+                    if (edge) {
+                        p.dx = edge.ux * p.dir;
+                        p.dy = edge.uy * p.dir;
+                    }
+                }
+                continue;
+            }
+            if (p.phase === 'entering' && p.portal) {
+                const portal = p.portal;
+                const stepDist = Math.max(0.01, p.speed * speedScale * dt + Math.abs(scrubStep) * 0.85);
+                const nextPT = clamp(p.portalT + stepDist / Math.max(0.25, portal.len), 0, 1);
+                const nx = portal.roadX + (portal.inX - portal.roadX) * nextPT;
+                const ny = portal.roadY + (portal.inY - portal.roadY) * nextPT;
+                const outDist = portalOutDist(nx, ny, portal);
+                if (outDist <= 0.02 || !pedBlockedByVehicleBody(nx, ny)) {
+                    p.portalT = nextPT;
+                    p.x = nx;
+                    p.y = ny;
+                    p.dx = (portal.inX - portal.roadX) / portal.len;
+                    p.dy = (portal.inY - portal.roadY) / portal.len;
+                    p.stride += stepDist * 7.5;
+                }
+                p.alpha = smoothstep((portalOutDist(p.x, p.y, portal) + 0.05) / 0.20);
+                if (p.portalT >= 1) {
+                    pedestrians.splice(i, 1);
+                }
+                continue;
+            }
+            if (!p.route && p.mode === 'road' && p.age >= p.life - 1.4) {
+                enterBuildingForPed(p);
                 continue;
             }
             if (p.age >= p.life) {
@@ -1724,7 +2088,7 @@ export function createAmbientWorld(options = {}) {
                 pedSpawnTimer = PED_SPAWN_MIN + rand() * (PED_SPAWN_MAX - PED_SPAWN_MIN);
             }
         }
-        // 2. 更新 5 种汽车 + 3 种骑行者（三层物理分道 + 顺滑跟车 + 路口先入优先 + 1.8s 反拥堵淡出）。
+        // 2. 更新 5 种汽车 + 3 种骑行者（驶出建筑 -> 三层物理分道防堵车通行 -> 驶入目标建筑消失）。
         for (let i = vehicles.length - 1; i >= 0; i--) {
             const v = vehicles[i];
             v.age += dt;
@@ -1736,6 +2100,124 @@ export function createAmbientWorld(options = {}) {
                     vehicles.splice(i, 1);
                 continue;
             }
+            const baseMax = v.maxSpeed * speedScale;
+            if (v.phase === 'exiting' && v.portal) {
+                const portal = v.portal;
+                const outDist = portalOutDist(v.x, v.y, portal);
+                const emergeThresh = -v.length * 0.45;
+                const { targetSpeed, yielding } = outDist >= -0.06
+                    ? desiredVehicleSpeed(v, baseMax * 0.92)
+                    : { targetSpeed: baseMax * 0.88, yielding: false };
+                const accel = targetSpeed < v.speed ? 10.5 : 5.0;
+                v.speed += (targetSpeed - v.speed) * Math.min(1, dt * accel);
+                const stepDist = Math.max(0, v.speed * dt + (!yielding ? Math.max(0, scrubStep) * 1.2 : 0));
+                if (stepDist > 1e-4) {
+                    const nextPT = clamp(v.portalT + stepDist / Math.max(0.35, portal.len), 0, 1);
+                    const nx = portal.inX + (portal.roadX - portal.inX) * nextPT;
+                    const ny = portal.inY + (portal.roadY - portal.inY) * nextPT;
+                    const rawDx = (portal.roadX - portal.inX) / portal.len;
+                    const rawDy = (portal.roadY - portal.inY) / portal.len;
+                    const edge = network.edges[v.edgeId];
+                    let ndx = rawDx, ndy = rawDy;
+                    if (edge && nextPT > 0.72) {
+                        const turnK = smoothstep((nextPT - 0.72) / 0.28);
+                        const bx = rawDx + (edge.ux * v.dir - rawDx) * turnK;
+                        const by = rawDy + (edge.uy * v.dir - rawDy) * turnK;
+                        const bl = Math.hypot(bx, by);
+                        if (bl > 0.1) {
+                            ndx = bx / bl;
+                            ndy = by / bl;
+                        }
+                    }
+                    const nextOut = portalOutDist(nx, ny, portal);
+                    if (nextOut < emergeThresh || vehicleClearAt(v, nx, ny, ndx, ndy, 0.05, 0.08, portal.buildingId)) {
+                        v.portalT = nextPT;
+                        v.x = nx;
+                        v.y = ny;
+                        v.dx = ndx;
+                        v.dy = ndy;
+                        if (v.kind === 'cyclist')
+                            v.pedalPhase += stepDist * 10;
+                    }
+                    else {
+                        v.speed = 0;
+                    }
+                }
+                v.alpha = smoothstep(v.portalT / 0.14);
+                if (v.speed < 0.18) {
+                    v.yieldTime += dt;
+                    if (v.yieldTime > MAX_YIELD_SECONDS)
+                        startVehicleFadeOut(v);
+                }
+                else {
+                    v.yieldTime = Math.max(0, v.yieldTime - dt * 2);
+                }
+                if (v.portalT >= 1) {
+                    v.phase = 'travel';
+                    v.portal = null;
+                    v.alpha = 1;
+                    const edge = network.edges[v.edgeId];
+                    if (edge) {
+                        v.dx = edge.ux * v.dir;
+                        v.dy = edge.uy * v.dir;
+                    }
+                }
+                continue;
+            }
+            if (v.phase === 'entering' && v.portal) {
+                const portal = v.portal;
+                const outDist = portalOutDist(v.x, v.y, portal);
+                const enterThresh = -v.length * 0.45;
+                const { targetSpeed, yielding } = outDist > 0.08
+                    ? desiredVehicleSpeed(v, baseMax * 0.92, true)
+                    : { targetSpeed: baseMax * 0.92, yielding: false };
+                const accel = targetSpeed < v.speed ? 10.5 : 5.0;
+                v.speed += (targetSpeed - v.speed) * Math.min(1, dt * accel);
+                const stepDist = Math.max(0, v.speed * dt + (!yielding ? Math.abs(scrubStep) * 1.2 : 0));
+                if (stepDist > 1e-4) {
+                    const nextPT = clamp(v.portalT + stepDist / Math.max(0.35, portal.len), 0, 1);
+                    const nx = portal.roadX + (portal.inX - portal.roadX) * nextPT;
+                    const ny = portal.roadY + (portal.inY - portal.roadY) * nextPT;
+                    const rawDx = (portal.inX - portal.roadX) / portal.len;
+                    const rawDy = (portal.inY - portal.roadY) / portal.len;
+                    const turnK = smoothstep(Math.min(1, nextPT / 0.28));
+                    const bx = v.dx + (rawDx - v.dx) * turnK;
+                    const by = v.dy + (rawDy - v.dy) * turnK;
+                    const bl = Math.hypot(bx, by);
+                    const ndx = bl > 0.1 ? bx / bl : rawDx;
+                    const ndy = bl > 0.1 ? by / bl : rawDy;
+                    const nextOut = portalOutDist(nx, ny, portal);
+                    if (nextOut < enterThresh || vehicleClearAt(v, nx, ny, ndx, ndy, 0.05, 0.06, portal.buildingId)) {
+                        v.portalT = nextPT;
+                        v.x = nx;
+                        v.y = ny;
+                        v.dx = ndx;
+                        v.dy = ndy;
+                        if (v.kind === 'cyclist')
+                            v.pedalPhase += stepDist * 10;
+                    }
+                    else {
+                        v.speed = 0;
+                    }
+                }
+                v.alpha = v.portalT > 0.86 ? 1 - smoothstep((v.portalT - 0.86) / 0.14) : 1;
+                if (v.speed < 0.18) {
+                    v.yieldTime += dt;
+                    if (v.yieldTime > MAX_YIELD_SECONDS)
+                        startVehicleFadeOut(v);
+                }
+                else {
+                    v.yieldTime = Math.max(0, v.yieldTime - dt * 2);
+                }
+                if (v.portalT >= 1) {
+                    vehicles.splice(i, 1);
+                }
+                continue;
+            }
+            if (!v.route && v.age >= v.life - 1.8) {
+                enterBuildingForVehicle(v);
+                continue;
+            }
             if (v.age >= v.life) {
                 vehicles.splice(i, 1);
                 continue;
@@ -1743,7 +2225,6 @@ export function createAmbientWorld(options = {}) {
             const inA = smoothstep(v.age / v.fadeInDur);
             const outA = smoothstep((v.life - v.age) / v.fadeOutDur);
             v.alpha = Math.min(inA, outA);
-            const baseMax = v.maxSpeed * speedScale;
             const { targetSpeed, yielding } = desiredVehicleSpeed(v, baseMax);
             const accel = targetSpeed < v.speed ? 10.5 : 5.0;
             v.speed += (targetSpeed - v.speed) * Math.min(1, dt * accel);

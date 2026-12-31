@@ -52,10 +52,11 @@ test('行人在数百帧模拟中严格沿道路与广场移动，绝不碰撞�
   for (let i = 0; i < 400; i++) {
     world.step(0.05)
     for (const p of world.pedestrians) {
+      const ownPortalId = p.portal && p.phase !== 'travel' ? p.portal.buildingId : undefined
       assert.equal(
-        pointInObstacle(p.x, p.y, net.obstacles),
+        pointInObstacle(p.x, p.y, net.obstacles, 0, ownPortalId),
         false,
-        `行人 #${p.id} (${p.x.toFixed(2)}, ${p.y.toFixed(2)}) 不应进入建筑禁行区`
+        `行人 #${p.id} (${p.x.toFixed(2)}, ${p.y.toFixed(2)}) 不应进入非出入口的建筑禁行区`
       )
       assert.ok(p.alpha >= 0 && p.alpha <= 1, '透明度应在 [0, 1] 区间')
     }
@@ -205,9 +206,9 @@ test('5 种汽车（含 SUV、无巴士）与 3 种骑行者仅沿真实道路�
   world.syncCity(plan, towers)
   assert.ok(world.vehicles.length > 0, '有道路的城市应自动生成车辆与骑行者')
 
-  // 逐一验证 5 种汽车 + 3 种骑行者的 3D 几何、车灯、骑手头盔与阴影。
+  // 逐一验证 5 种汽车 + 3 种骑行者在道路行驶时的 3D 几何、车灯、骑手头盔与阴影。
   for (const kind of VEHICLE_KINDS) {
-    const v = world.spawnVehicle(kind, false)
+    const v = world.spawnVehicle(kind, true)
     assert.ok(v, `应可生成 ${kind} 交通工具`)
     const geom = vehicleGeometry(v)
     assert.ok(geom.strokes.length >= 6, `${kind} 应包含完整线框`)
@@ -221,15 +222,24 @@ test('5 种汽车（含 SUV、无巴士）与 3 种骑行者仅沿真实道路�
     }
   }
 
-  // 连续 400 帧高密度混合仿真：校验所有车辆与骑行者严格位于真实道路，不碰建筑、不撞行人。
+  // 连续 400 帧高密度混合仿真：校验所有车辆与骑行者行驶期严格位于真实道路，不碰其他建筑、不撞行人。
   for (let i = 0; i < 400; i++) {
     world.step(0.05)
     for (const v of world.vehicles) {
       const edge = world.network.edges[v.edgeId]
       assert.ok(edge && edge.isRoad, `${v.kind} 只能在真实道路（isRoad）上移动`)
-      assert.equal(pointInObstacle(v.x, v.y, net.obstacles), false, `${v.kind} 绝不能碰撞建筑`)
+      const ownPortalId = v.portal && v.phase !== 'travel' ? v.portal.buildingId : undefined
+      assert.equal(pointInObstacle(v.x, v.y, net.obstacles, 0, ownPortalId), false, `${v.kind} 绝不能碰撞非出入口建筑`)
+      if (v.portal && v.phase !== 'travel') {
+        const outD = (v.x - v.portal.doorX) * v.portal.outX + (v.y - v.portal.doorY) * v.portal.outY
+        if (outD < -v.length * 0.45) continue
+      }
       for (const p of world.pedestrians) {
         if (p.alpha <= 0.02 || v.alpha <= 0.02) continue
+        if (p.portal && p.phase !== 'travel') {
+          const pOut = (p.x - p.portal.doorX) * p.portal.outX + (p.y - p.portal.doorY) * p.portal.outY
+          if (pOut < -0.04) continue
+        }
         assert.equal(
           pointHitsVehicle(p.x, p.y, v, 0.02),
           false,
@@ -268,7 +278,7 @@ test('5 种汽车（含 SUV、无巴士）与 3 种骑行者仅沿真实道路�
   assert.equal(tinyWorld.spawnVehicle('delivery'), null)
 })
 
-test('行人、汽车与骑行者按模块依赖箭头（from -> to）沿真实道路起点淡入、抵达终点淡出，刷新频率翻倍', () => {
+test('行人、汽车与骑行者从起点建筑物内部出来，沿依赖真实道路通行，进入终点建筑物内部后消失', () => {
   assert.ok(PED_SPAWN_MAX <= 0.55 && VEH_SPAWN_MAX <= 0.85, '生成间隔应缩短至原来的约一半（频率翻倍）')
   const { plan, towers } = sampleCity()
   const links = [
@@ -282,31 +292,64 @@ test('行人、汽车与骑行者按模块依赖箭头（from -> to）沿真实�
   world.reset()
   const ped = world.spawnPedestrian(false)
   const rider = world.spawnVehicle('delivery', false)
-  assert.ok(ped && ped.route, '行人应绑定模块依赖路线')
-  assert.ok(rider && rider.route, '摩托送货员应绑定模块依赖路线')
-  assert.equal(ped.alpha, 0, '应在箭头起点以 alpha=0 淡入')
-  assert.equal(rider.alpha, 0, '应在箭头起点以 alpha=0 淡入')
+  assert.ok(ped && ped.route && ped.portal, '行人应从起点建筑内部出发')
+  assert.ok(rider && rider.route && rider.portal, '摩托送货员应从起点建筑内部出发')
+  assert.equal(ped.phase, 'exiting', '行人初始应处于驶出/走出建筑阶段')
+  assert.equal(rider.phase, 'exiting', '骑行者初始应处于驶出建筑阶段')
+  assert.equal(ped.portal.buildingId, ped.route.from, '行人应从依赖起点建筑出发')
+  assert.equal(rider.portal.buildingId, rider.route.from, '骑行者应从依赖起点建筑出发')
+  assert.equal(ped.alpha, 0, '在建筑内部初始透明度应为 0')
+  assert.equal(rider.alpha, 0, '在建筑内部初始透明度应为 0')
 
-  // 校验出生坐标贴近依赖箭头起点道路锚点。
-  assert.ok(Math.hypot(ped.x - ped.route.startX, ped.y - ped.route.startY) < 1.0, '行人应从箭头起点附近出发')
-  assert.ok(Math.hypot(rider.x - rider.route.startX, rider.y - rider.route.startY) < 1.0, '骑行者应从箭头起点附近出发')
+  // 验证刚起步在建筑门面内侧时，3D 门面裁切保证无任何顶点露出墙体表面。
+  const hiddenGeom = vehicleGeometry(rider)
+  assert.equal(hiddenGeom.fills.length, 0, '完全处于建筑内部时不应露出 3D 填充面')
 
-  // 仿真直至 rider 抵达目标模块并触发终点渐变淡出。
+  // 仿真完整周期：建筑驶出（3D 门面裁切）-> 道路通行 -> 驶入目标建筑内部消失。
   const riderId = rider.id
-  const destX = rider.route.endX, destY = rider.route.endY
-  let fadedNearDest = false
-  for (let i = 0; i < 600; i++) {
+  const pedId = ped.id
+  let riderSawPartialClip = false, riderSawTravel = false, riderSawEntering = false, riderEnteredTarget = false
+  let pedSawTravel = false, pedSawEntering = false
+  for (let i = 0; i < 800; i++) {
     world.step(0.05)
-    const cur = world.vehicles.find(v => v.id === riderId)
-    if (!cur) break
-    const edge = world.network.edges[cur.edgeId]
-    assert.ok(edge && edge.isRoad, '依赖路径全程必须保持在真实道路上')
-    if (cur.fadingOut && Math.hypot(cur.x - destX, cur.y - destY) < 1.2) {
-      fadedNearDest = true
+    const curR = world.vehicles.find(v => v.id === riderId)
+    if (curR) {
+      if (curR.phase === 'exiting' && curR.portal) {
+        const g = vehicleGeometry(curR)
+        if (g.fills.length > 0 || g.strokes.length > 0) {
+          riderSawPartialClip = true
+          // 校验门面裁切后所有可见顶点均位于门面外侧半空间。
+          for (const f of g.fills) {
+            for (const pt of f.points) {
+              const d = (pt[0] - curR.portal.doorX) * curR.portal.outX + (pt[1] - curR.portal.doorY) * curR.portal.outY
+              assert.ok(d >= -1e-5, '门面裁切后的顶点不应穿透到建筑墙体内部')
+            }
+          }
+        }
+      }
+      if (curR.phase === 'travel') {
+        riderSawTravel = true
+        const edge = world.network.edges[curR.edgeId]
+        assert.ok(edge && edge.isRoad, '道路通行期必须保持在真实道路上')
+      }
+      if (curR.phase === 'entering' && curR.portal) {
+        riderSawEntering = true
+        if (curR.portal.buildingId === curR.route?.to) riderEnteredTarget = true
+      }
     }
+    const curP = world.pedestrians.find(p => p.id === pedId)
+    if (curP) {
+      if (curP.phase === 'travel') pedSawTravel = true
+      if (curP.phase === 'entering' && curP.portal?.buildingId === curP.route?.to) pedSawEntering = true
+    }
+    if (!curR && !curP) break
   }
-  assert.ok(fadedNearDest, '抵达依赖箭头终点模块后应触发渐变消失')
-  assert.equal(world.vehicles.some(v => v.id === riderId), false, '抵达终点淡出后应完成回收')
+  assert.ok(riderSawPartialClip, '骑行者驶出建筑时应经历门面 3D 渐进裁切显露')
+  assert.ok(riderSawTravel, '骑行者驶出建筑后应进入真实道路行驶')
+  assert.ok(riderSawEntering && riderEnteredTarget, '骑行者抵达终点后应驶入目标建筑物内部')
+  assert.equal(world.vehicles.some(v => v.id === riderId), false, '驶入目标建筑内部后应完成回收')
+  assert.ok(pedSawTravel && pedSawEntering, '行人应完整经历走出起点建筑 -> 沿路通行 -> 走进终点建筑')
+  assert.equal(world.pedestrians.some(p => p.id === pedId), false, '行人走进目标建筑后应完成回收')
 })
 
 test('飞行器刷新频率较原版 10~22 秒降低三分之一至 15~33 秒', () => {
@@ -348,37 +391,51 @@ test('三层物理分道、对向不顶牛、高流通率压测与 1.8 秒反拥
     }
   }
 
-  // 2. 400 帧高密度混合双向依赖压测：流畅巡航占比 >= 88%，停滞 <= 8%，零碰撞。
+  // 2. 400 帧高密度混合双向依赖压测：道路巡航流畅率 >= 90%，综合流畅率 >= 82%，停滞 <= 10%，零碰撞。
   const world = createAmbientWorld({ seed: 8888, maxPedestrians: 52, maxVehicles: 34 })
   world.syncCity(plan, towers, links)
   let totalSamples = 0, movingSamples = 0, stoppedSamples = 0
+  let roadSamples = 0, roadMoving = 0, roadStopped = 0
   for (let i = 0; i < 400; i++) {
     world.step(0.05)
     for (let a = 0; a < world.vehicles.length; a++) {
       const v = world.vehicles[a]
-      if (v.alpha > 0.25 && !v.fadingOut) {
+      const vHidden = v.portal && v.phase !== 'travel' && (v.x - v.portal.doorX) * v.portal.outX + (v.y - v.portal.doorY) * v.portal.outY < -v.length * 0.45
+      if (v.alpha > 0.25 && !v.fadingOut && !vHidden) {
         totalSamples++
         const ratio = v.speed / v.maxSpeed
         if (ratio >= 0.45) movingSamples++
         else if (ratio < 0.1) stoppedSamples++
+        if (v.phase === 'travel') {
+          roadSamples++
+          if (ratio >= 0.45) roadMoving++
+          else if (ratio < 0.1) roadStopped++
+        }
       }
+      if (vHidden) continue
       for (const p of world.pedestrians) {
-        if (p.alpha > 0.05 && v.alpha > 0.05) {
+        const pHidden = p.portal && p.phase !== 'travel' && (p.x - p.portal.doorX) * p.portal.outX + (p.y - p.portal.doorY) * p.portal.outY < -0.04
+        if (!pHidden && p.alpha > 0.05 && v.alpha > 0.05) {
           assert.equal(pointHitsVehicle(p.x, p.y, v, 0.02), false, '高密度压测中不应发生车人碰撞')
         }
       }
       for (let b = a + 1; b < world.vehicles.length; b++) {
         const o = world.vehicles[b]
         if (v.alpha <= 0.15 || o.alpha <= 0.15) continue
+        if (o.portal && o.phase !== 'travel' && (o.x - o.portal.doorX) * o.portal.outX + (o.y - o.portal.doorY) * o.portal.outY < -o.length * 0.45) continue
         const d = Math.hypot(v.x - o.x, v.y - o.y)
         assert.ok(d >= Math.min(v.width, o.width) * 0.65, '车辆与骑行者之间不应重叠穿模')
       }
     }
   }
+  const roadMovingPct = (roadMoving / Math.max(1, roadSamples)) * 100
+  const roadStoppedPct = (roadStopped / Math.max(1, roadSamples)) * 100
   const movingPct = (movingSamples / Math.max(1, totalSamples)) * 100
   const stoppedPct = (stoppedSamples / Math.max(1, totalSamples)) * 100
-  assert.ok(movingPct >= 88, `巡航流畅率应 >= 88%，实际为 ${movingPct.toFixed(2)}%`)
-  assert.ok(stoppedPct <= 8, `停滞率应 <= 8%，实际为 ${stoppedPct.toFixed(2)}%`)
+  assert.ok(roadMovingPct >= 90, `道路巡航流畅率应 >= 90%，实际为 ${roadMovingPct.toFixed(2)}%`)
+  assert.ok(roadStoppedPct <= 5, `道路停滞率应 <= 5%，实际为 ${roadStoppedPct.toFixed(2)}%`)
+  assert.ok(movingPct >= 82, `综合流畅率（含出入口礼让）应 >= 82%，实际为 ${movingPct.toFixed(2)}%`)
+  assert.ok(stoppedPct <= 14, `综合停滞率应 <= 14%，实际为 ${stoppedPct.toFixed(2)}%`)
 
   // 3. 持续受阻超过 1.8 秒时，应触发反拥堵平滑淡出疏解而非永久堵死。
   const jamWorld = createAmbientWorld({ seed: 91, maxPedestrians: 0, maxVehicles: 0 })

@@ -491,6 +491,10 @@ export function city(canvas: any, handlers: any){
   }
   function drawPedestrian(ped,scalePx){
     if(ped.alpha<=.02)return
+    if(ped.portal&&ped.phase!=='travel'){
+      const outD=(ped.x-ped.portal.doorX)*ped.portal.outX+(ped.y-ped.portal.doorY)*ped.portal.outY
+      if(outD<-.05)return
+    }
     const p=pal()
     const [sx,sy]=project([ped.x,ped.y,0])
     if(sx<-24||sx>W+24||sy<-24||sy>H+24)return
@@ -519,11 +523,12 @@ export function city(canvas: any, handlers: any){
     if(sx<-40||sx>W+40||sy<-40||sy>H+40)return
     const p=pal(),amb=p.ambient
     const geom=vehicleGeometry(v)
+    if(!geom.fills.length&&!geom.strokes.length&&!geom.headlights.length&&!geom.taillights.length&&!geom.riderHead)return
     const accent=amb.vehAccents[v.variant]||amb.vehAccents[0]
     ctx.save()
     ctx.globalAlpha*=v.alpha
     // 车底柔和投影。
-    path(geom.shadow.map(project),p.shadow,null,0,[],true)
+    if(geom.shadow.length>=3)path(geom.shadow.map(project),p.shadow,null,0,[],true)
     const fillMap={
       top:amb.vehBodyTop,
       side:amb.vehBodySide,
@@ -903,11 +908,20 @@ export function city(canvas: any, handlers: any){
       }
       ctx.globalAlpha=1
     }
-    // 将动态行人与道路汽车统一按深度穿插进楼体绘制队列，实现真实的楼前经过/楼后遮挡。
+    // 将动态行人与道路汽车统一按深度穿插进楼体绘制队列，实现真实的楼前经过/楼后遮挡与建筑门面进出。
+    const actorDepth=(item: any)=>{
+      const baseD=depth(item)
+      if(item.portal&&item.phase!=='travel'){
+        const faceFacing=item.portal.outX*Math.sin(angle)+item.portal.outY*Math.cos(angle)
+        const bDepth=item.portal.bx*Math.sin(angle)+item.portal.by*Math.cos(angle)
+        return faceFacing>0?Math.max(baseD,bDepth+.002):Math.min(baseD,bDepth-.002)
+      }
+      return baseD
+    }
     const streetActors: Array<{ kind: 'ped' | 'veh'; d: number; item: any }> = []
     if(!svg&&settings.ambient){
-      if(s>3.6)for(const ped of ambient.pedestrians)streetActors.push({ kind: 'ped', d: depth(ped), item: ped })
-      if(s>2.2)for(const veh of ambient.vehicles)streetActors.push({ kind: 'veh', d: depth(veh), item: veh })
+      if(s>3.6)for(const ped of ambient.pedestrians)streetActors.push({ kind: 'ped', d: actorDepth(ped), item: ped })
+      if(s>2.2)for(const veh of ambient.vehicles)streetActors.push({ kind: 'veh', d: actorDepth(veh), item: veh })
       streetActors.sort((a,b)=>a.d-b.d)
     }
     let actorIdx=0
