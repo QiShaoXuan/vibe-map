@@ -6,6 +6,18 @@ English | [简体中文](./README-CN.md)
 
 Render any local repository into an interactive 3D axonometric code city with Git history replay, **live AI read/write VFX and camera following**, AAI architectural scoring, and landscape A1 architectural plate exports (standalone SVG + PDF). Built with a TypeScript modular architecture and zero runtime dependencies (ships with prebuilt `dist/` pure JS artifacts for instant `npx` execution on Node >= 20).
 
+## Core Features & Highlights
+
+- **3D Architectural Code City & Dual Theme**: Maps modules to 12 drafting-style architectural archetypes by language and role, with Light (`Archival Rag`) & Dark (`Deep Cyanotype`, toggle via `D`) themes, Painter 2D / WebGL 2 dual renderers, smooth camera orbit/pan/zoom/loupe (`L` / `Z`), camera bookmarks, architecture tour (`T`), and a visual Guide modal (`i` / `?`) with live SVG illustrations.
+- **AAI Architectural Scoring & Diagnostics**: Multi-language static analysis (with optional Tree-sitter `.wasm` AST support) computing **IND** (Independence), **INF** (Influence), and **AAI** scores displayed in a 270° SVG score ring, plus SCC cycle detection (`CYC`), hidden temporal coupling (Git co-change), elevated viaducts, underground conduits, and a virtualized source/Diff reader.
+- **Live AI Activity VFX & Zero-Config Camera Following (`F`)**: Built-in read-only tail watcher auto-detects active **Codex**, **Claude Code**, and **Antigravity** sessions (with `fs.watch` workspace fallback and `POST /api/activity` hook), renders tool-specific building pulses/glows (`read`/`search`/`write`/`edit`/`command`), and drives a smart camera director with multi-module auto-framing, manual gesture priority, and synchronized Live indicator.
+- **Living City Traffic & Sky Craft**:
+  - Ground commuters — pedestrians, 5 car models (`sedan`, `hatchback`, `coupe`, `suv`, `truck`), and 3 riders (`cyclist`, `moto`, `delivery`) — emerge from inside source buildings, travel along real roads following module dependency arrows (`from -> to`), and enter inside destination buildings with 3D doorway-plane clipping.
+  - Strict 3-tier physical lane separation (carriageway / bike & moto lane / outer sidewalk), smooth platoon following, anti-congestion yield recovery, and orthogonal inter-district connector streets ensuring full cross-module road connectivity.
+  - 4 architectural-drafting 3D aircraft (`glider`, `prop`, `jet`, `airship`) cruising smoothly overhead with fade-in/out and ground shadows.
+- **Git History Replay & Smooth Growth**: Compresses up to 4,000 commits into 240 playable timeline frames with smooth building growth and removal-ghost transitions, timeline-linked ambient motion, and persistent incremental disk caching for instant restarts.
+- **Zero-Dependency Multi-Project Runtime & A1 Plate Export**: Ships with prebuilt pure JS artifacts for instant `npx` execution, auto-allocates ports for concurrent repositories, includes headless CLI AAI inspection, and exports landscape A1 architectural plates (standalone `SVG` + `PDF`, `PNG`, and `ZIP`).
+
 ## One-Sentence Launch (Agent Skill / `npx`)
 
 ### Option A: Launch via Any AI Agent (Zero Pre-Install)
