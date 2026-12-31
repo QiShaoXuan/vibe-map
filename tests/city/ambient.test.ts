@@ -5,6 +5,10 @@ import {
   AIRCRAFT_MAX_INTERVAL,
   AIRCRAFT_MIN_INTERVAL,
   BUILDING_CLEARANCE,
+  CAR_KINDS,
+  PED_SPAWN_MAX,
+  RIDER_KINDS,
+  VEH_SPAWN_MAX,
   VEHICLE_KINDS,
   aircraftGeometry,
   buildWalkNetwork,
@@ -187,40 +191,47 @@ test('4 种建筑制图风飞行器定时巡航、高空无碰撞、渐变进出
   assert.ok(BUILDING_CLEARANCE > 0)
 })
 
-test('5 种汽车模型仅沿真实道路行驶，主动礼让行人且零碰撞，无路小仓不生成汽车', () => {
+test('5 种汽车（含 SUV、无巴士）与 3 种骑行者仅沿真实道路行驶，主动礼让行人且零碰撞', () => {
   const { plan, towers } = sampleCity()
   const net = buildWalkNetwork(plan, towers)
-  assert.equal(VEHICLE_KINDS.length, 5)
+  assert.deepEqual([...CAR_KINDS], ['sedan', 'hatchback', 'coupe', 'suv', 'truck'])
+  assert.deepEqual([...RIDER_KINDS], ['cyclist', 'moto', 'delivery'])
+  assert.equal(VEHICLE_KINDS.length, 8)
+  assert.equal((VEHICLE_KINDS as readonly string[]).includes('bus'), false, '城市巴士应已移除')
 
-  const world = createAmbientWorld({ seed: 2026, maxPedestrians: 24, maxVehicles: 12 })
+  const world = createAmbientWorld({ seed: 2026, maxPedestrians: 52, maxVehicles: 34 })
   world.syncCity(plan, towers)
-  assert.ok(world.vehicles.length > 0, '有道路的城市应自动生成车辆')
+  assert.ok(world.vehicles.length > 0, '有道路的城市应自动生成车辆与骑行者')
 
-  // 逐一验证 5 种车型的 3D 几何、车灯与阴影。
+  // 逐一验证 5 种汽车 + 3 种骑行者的 3D 几何、车灯、骑手头盔与阴影。
   for (const kind of VEHICLE_KINDS) {
     const v = world.spawnVehicle(kind, false)
-    assert.ok(v, `应可生成 ${kind} 车型`)
+    assert.ok(v, `应可生成 ${kind} 交通工具`)
     const geom = vehicleGeometry(v)
-    assert.ok(geom.fills.length >= 10, `${kind} 应包含多层 3D 车体与座舱面`)
-    assert.ok(geom.strokes.length >= 6, `${kind} 应包含轮廓线`)
-    assert.equal(geom.headlights.length, 2, `${kind} 应有一对前灯`)
-    assert.equal(geom.taillights.length, 2, `${kind} 应有一对尾灯`)
-    assert.equal(geom.shadow.length, 4, `${kind} 应有车底阴影`)
+    assert.ok(geom.strokes.length >= 6, `${kind} 应包含完整线框`)
+    assert.ok(geom.headlights.length >= 1, `${kind} 应有前灯`)
+    assert.ok(geom.taillights.length >= 1, `${kind} 应有尾灯`)
+    assert.equal(geom.shadow.length, 4, `${kind} 应有地面阴影`)
+    if (RIDER_KINDS.includes(kind as any)) {
+      assert.ok(geom.riderHead, `${kind} 应包含骑手头部/头盔 3D 坐标`)
+    } else {
+      assert.ok(geom.fills.length >= 10, `${kind} 汽车应包含多层 3D 车体与座舱面`)
+    }
   }
 
-  // 连续 400 帧混合仿真：校验所有车辆严格位于真实道路上，不碰建筑、不撞行人、不互相重叠。
+  // 连续 400 帧高密度混合仿真：校验所有车辆与骑行者严格位于真实道路，不碰建筑、不撞行人。
   for (let i = 0; i < 400; i++) {
     world.step(0.05)
     for (const v of world.vehicles) {
       const edge = world.network.edges[v.edgeId]
-      assert.ok(edge && edge.isRoad, '汽车只能在真实道路（isRoad）上行驶')
-      assert.equal(pointInObstacle(v.x, v.y, net.obstacles), false, '汽车绝不能碰撞建筑')
+      assert.ok(edge && edge.isRoad, `${v.kind} 只能在真实道路（isRoad）上移动`)
+      assert.equal(pointInObstacle(v.x, v.y, net.obstacles), false, `${v.kind} 绝不能碰撞建筑`)
       for (const p of world.pedestrians) {
         if (p.alpha <= 0.02 || v.alpha <= 0.02) continue
         assert.equal(
           pointHitsVehicle(p.x, p.y, v, 0.02),
           false,
-          `汽车 #${v.id}(${v.kind}) 不应与行人 #${p.id} 发生碰撞`
+          `${v.kind} #${v.id} 不应与行人 #${p.id} 发生碰撞`
         )
       }
     }
@@ -230,7 +241,7 @@ test('5 种汽车模型仅沿真实道路行驶，主动礼让行人且零碰撞
   const testWorld = createAmbientWorld({ seed: 77, maxPedestrians: 0, maxVehicles: 0 })
   testWorld.syncCity(plan, towers)
   testWorld.reset()
-  const car = testWorld.spawnVehicle('sedan', true)
+  const car = testWorld.spawnVehicle('suv', true)
   assert.ok(car)
   car.alpha = 1
   const blocker = testWorld.spawnPedestrian(true)
@@ -243,16 +254,57 @@ test('5 种汽车模型仅沿真实道路行驶，主动礼让行人且零碰撞
     testWorld.step(0.05)
     assert.equal(pointHitsVehicle(blocker.x, blocker.y, car, 0.02), false, '礼让刹停过程中不得撞到前方行人')
   }
-  assert.ok(car.speed < 0.25, '检测到前方行人时汽车应主动刹停')
+  assert.ok(car.speed < 0.25, '检测到前方行人时车辆应主动刹停')
 
-  // 无道路的极小单楼仓库：只生成步道行人，绝不生成汽车。
+  // 无道路的极小单楼仓库：只生成步道行人，绝不生成汽车或骑行者。
   const tinyData = model({ files: [{ path: 'solo/app.ts', loc: 120, language: 'TypeScript' }], edges: [] })
   const tinyPlan = layout(tinyData.buildings, null, 'tiny-repo')
   const tinyTowers = tinyData.buildings.map(b => ({ ...b, ...tinyPlan.lots.get(b.id)! }))
   const tinyWorld = createAmbientWorld({ seed: 11 })
   tinyWorld.syncCity(tinyPlan, tinyTowers)
-  assert.equal(tinyWorld.vehicles.length, 0, '无真实道路的小仓库不应生成汽车')
-  assert.equal(tinyWorld.spawnVehicle('sedan'), null)
+  assert.equal(tinyWorld.vehicles.length, 0, '无真实道路的小仓库不应生成汽车或骑行者')
+  assert.equal(tinyWorld.spawnVehicle('delivery'), null)
+})
+
+test('行人、汽车与骑行者按模块依赖箭头（from -> to）沿真实道路起点淡入、抵达终点淡出，刷新频率翻倍', () => {
+  assert.ok(PED_SPAWN_MAX <= 0.55 && VEH_SPAWN_MAX <= 0.85, '生成间隔应缩短至原来的约一半（频率翻倍）')
+  const { plan, towers } = sampleCity()
+  const links = [
+    { from: towers[0].id, to: towers[towers.length - 1].id, weight: 5 },
+    { from: towers[1].id, to: towers[towers.length - 2].id, weight: 3 },
+  ]
+  const world = createAmbientWorld({ seed: 303, maxPedestrians: 52, maxVehicles: 34 })
+  world.syncCity(plan, towers, links)
+  assert.ok(world.network.routes.length >= 1, '应为模块依赖箭头计算出真实道路路径')
+
+  world.reset()
+  const ped = world.spawnPedestrian(false)
+  const rider = world.spawnVehicle('delivery', false)
+  assert.ok(ped && ped.route, '行人应绑定模块依赖路线')
+  assert.ok(rider && rider.route, '摩托送货员应绑定模块依赖路线')
+  assert.equal(ped.alpha, 0, '应在箭头起点以 alpha=0 淡入')
+  assert.equal(rider.alpha, 0, '应在箭头起点以 alpha=0 淡入')
+
+  // 校验出生坐标贴近依赖箭头起点道路锚点。
+  assert.ok(Math.hypot(ped.x - ped.route.startX, ped.y - ped.route.startY) < 1.0, '行人应从箭头起点附近出发')
+  assert.ok(Math.hypot(rider.x - rider.route.startX, rider.y - rider.route.startY) < 1.0, '骑行者应从箭头起点附近出发')
+
+  // 仿真直至 rider 抵达目标模块并触发终点渐变淡出。
+  const riderId = rider.id
+  const destX = rider.route.endX, destY = rider.route.endY
+  let fadedNearDest = false
+  for (let i = 0; i < 600; i++) {
+    world.step(0.05)
+    const cur = world.vehicles.find(v => v.id === riderId)
+    if (!cur) break
+    const edge = world.network.edges[cur.edgeId]
+    assert.ok(edge && edge.isRoad, '依赖路径全程必须保持在真实道路上')
+    if (cur.fadingOut && Math.hypot(cur.x - destX, cur.y - destY) < 1.2) {
+      fadedNearDest = true
+    }
+  }
+  assert.ok(fadedNearDest, '抵达依赖箭头终点模块后应触发渐变消失')
+  assert.equal(world.vehicles.some(v => v.id === riderId), false, '抵达终点淡出后应完成回收')
 })
 
 test('飞行器刷新频率较原版 10~22 秒降低三分之一至 15~33 秒', () => {

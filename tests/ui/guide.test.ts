@@ -121,5 +121,6 @@ test('12 种建筑图鉴、5 种汽车与 4 种飞行器在浅/深双主题下�
   }
   // 深浅双主题配色应有明确区分。
   assert.notEqual(renderAircraftSvg('jet', 'light'), renderAircraftSvg('jet', 'dark'))
-  assert.notEqual(renderVehicleSvg('bus', 'light'), renderVehicleSvg('bus', 'dark'))
+  assert.notEqual(renderVehicleSvg('suv', 'light'), renderVehicleSvg('suv', 'dark'))
+  assert.notEqual(renderVehicleSvg('delivery', 'light'), renderVehicleSvg('delivery', 'dark'))
 })

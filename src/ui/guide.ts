@@ -377,11 +377,14 @@ function renderLinksVfxTab(theme: ThemeMode = 'light'): HTMLElement {
   }
   const vehGrid = el('div', 'vg-arch-grid')
   for (const [kind, name, code, desc] of [
-    ['sedan', '经典三厢轿车', 'SEDAN', '标准三厢轮廓，靠右沿道路车道行驶并主动礼让行人。'],
-    ['hatchback', '紧凑掀背车', 'HATCHBACK', '短轴高舱两厢造型，穿梭于城市街区干道与支路。'],
+    ['sedan', '经典三厢轿车', 'SEDAN', '标准三厢轮廓，沿依赖箭头对应的真实道路靠右行驶并主动礼让行人。'],
+    ['hatchback', '紧凑掀背车', 'HATCHBACK', '短轴高舱两厢造型，穿梭于模块依赖对应的城市干道与支路。'],
     ['coupe', '流线轿跑', 'COUPE', '低矮宽体溜背与中线涂装，带前后车灯细节。'],
-    ['bus', '城市巴士', 'CITY BUS', '修长车厢、连续水平窗带与车顶机组，缓速平稳行驶。'],
-    ['truck', '厢式货车', 'BOX TRUCK', '独立前驾驶室与高挑货厢，清晰区分货运流线。'],
+    ['suv', '城市 SUV', 'SUV', '高底盘饱满车厢配车顶双行李架纵梁，稳重易辨识。'],
+    ['truck', '厢式货车', 'BOX TRUCK', '独立前驾驶室与高挑货厢，清晰区分重载依赖货运流线。'],
+    ['cyclist', '骑车的人', 'CYCLIST', '双轮三角车架与蹬车骑手，仅沿道路非机动车道顺向骑行。'],
+    ['moto', '骑摩托的人', 'MOTO', '紧凑摩托车身、挡风罩与头盔骑手，仅在道路上灵活穿行。'],
+    ['delivery', '摩托送货员', 'DELIVERY', '车尾带醒目主题色配送箱的摩托骑手，从上游模块沿路配送至下游模块。'],
   ] as Array<[VehicleKind, string, string, string]>) {
     const card = el('div', 'vg-arch')
     const preview = el('div', 'vg-preview vg-preview-craft')
@@ -397,31 +400,35 @@ function renderLinksVfxTab(theme: ThemeMode = 'light'): HTMLElement {
   }
 
   wrap.append(
-    el('p', 'vg-lead', '城市动态配景（可在 ⌘K → 图层和剖切中开关）：行人严格沿道路人行道与广场喷泉环漫步、绝不穿楼；5 种建筑图纸风 3D 汽车仅沿真实道路靠右行驶并主动礼让行人；每隔 15–33 秒有 4 种 3D 飞行器渐入掠过天空，全部自动适配浅色与深色蓝图。'),
+    el('p', 'vg-lead', '城市动态配景（可在 ⌘K → 图层和剖切中开关）：所有地面行人、5 种汽车与 3 种骑行者均按模块依赖箭头（from → to）在真实道路上寻路通勤——在箭头起点模块处淡入出发、严格沿道路行进并互相防撞礼让，抵达目标模块后渐变淡出；每隔 15–33 秒有 4 种 3D 飞行器渐入掠过天空，全部自动适配浅色与深色蓝图。'),
     vehGrid,
     craftGrid,
   )
   return wrap
 }
 
-/** 用真实 3D 汽车几何引擎为 5 种车辆渲染浅/深主题 SVG 缩略图。 */
+/** 用真实 3D 车辆/骑行者几何引擎渲染浅/深主题 SVG 缩略图。 */
 export function renderVehicleSvg(kind: VehicleKind, theme: ThemeMode = 'light'): string {
   const pal = resolvePalette(theme)
   const dims: Record<VehicleKind, [number, number]> = {
     sedan: [2.6, 1.0],
     hatchback: [2.1, 0.98],
     coupe: [2.7, 1.06],
-    bus: [3.6, 1.15],
+    suv: [2.95, 1.12],
     truck: [3.1, 1.12],
+    cyclist: [2.2, 0.72],
+    moto: [2.4, 0.82],
+    delivery: [2.6, 0.88],
   }
   const [length, width] = dims[kind]
   const sample: Vehicle = {
     id: 1, kind, edgeId: 0, dir: 1, t: 0.5, laneOffset: 0,
+    route: null, routeStep: 0,
     x: 0, y: 0, dx: 0.88, dy: 0.475,
-    length, width, maxSpeed: 2, speed: 2,
+    length, width, maxSpeed: 2, speed: 2, pedalPhase: 0.6,
     age: 2, life: 20, fadeInDur: 1, fadeOutDur: 1,
     fadingOut: false, fadeOutElapsed: 0, fadeOutStartAlpha: 1,
-    yieldTime: 0, alpha: 1, variant: (kind === 'coupe' ? 1 : kind === 'bus' ? 0 : 2) as 0 | 1 | 2,
+    yieldTime: 0, alpha: 1, variant: (kind === 'coupe' || kind === 'delivery' ? 1 : kind === 'suv' ? 0 : 2) as 0 | 1 | 2,
   }
   const dl = Math.hypot(sample.dx, sample.dy)
   sample.dx /= dl; sample.dy /= dl
@@ -434,6 +441,8 @@ export function renderVehicleSvg(kind: VehicleKind, theme: ThemeMode = 'light'):
   ]
   const allPts: Array<[number, number]> = []
   const sh = geom.shadow.map(proj); allPts.push(...sh)
+  const headPt = geom.riderHead ? proj(geom.riderHead) : null
+  if (headPt) allPts.push(headPt)
   const fills = geom.fills.map(f => {
     const ps = f.points.map(proj); allPts.push(...ps)
     return { d: 'M' + ps.map(p => p[0].toFixed(2) + ' ' + p[1].toFixed(2)).join(' L') + 'Z', shade: f.shade }
@@ -463,6 +472,9 @@ export function renderVehicleSvg(kind: VehicleKind, theme: ThemeMode = 'light'):
   for (const f of fills) out.push(`<path d="${f.d}" fill="${fillMap[f.shade]}" stroke="none"/>`)
   for (const st of strokes) {
     out.push(`<path d="${st.d}" fill="none" stroke="${st.accent ? accent : amb.vehInk}" stroke-width="${(st.width * sw * 0.95).toFixed(3)}"/>`)
+  }
+  if (headPt) {
+    out.push(`<circle cx="${headPt[0].toFixed(2)}" cy="${headPt[1].toFixed(2)}" r="${(sw * 2.7).toFixed(2)}" fill="${kind === 'cyclist' ? amb.pedInk : accent}" stroke="${amb.vehInk}" stroke-width="${(sw * 0.55).toFixed(3)}"/>`)
   }
   out.push('</svg>')
   return out.join('')

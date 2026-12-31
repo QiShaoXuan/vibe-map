@@ -278,7 +278,7 @@ export function city(canvas: any, handlers: any){
       }
       return {...b,...lot,rank:measure({...b,fanIn:consumers.get(b.id)||0}).weight,h:targetH,targetH,fromH,changed}
     })
-    ambient.syncCity(plan,towers)
+    ambient.syncCity(plan,towers,data.links)
     growthAnim++
     if(initial){
       fit(false)
@@ -536,6 +536,13 @@ export function city(canvas: any, handlers: any){
     const lineScale=clamp(s/12,.6,1.25)
     for(const st of geom.strokes){
       path(st.points.map(project),null,st.accent?accent:amb.vehInk,st.width*lineScale,[],!!st.closed)
+    }
+    // 骑行者头部 / 头盔圆点（自行车、摩托车、摩托送货员）。
+    if(geom.riderHead){
+      const [rxPt,ryPt]=project(geom.riderHead)
+      const headR=clamp(s*.068,.95,2.2)
+      const headFill=v.kind==='cyclist'?amb.pedInk:accent
+      circle2d(rxPt,ryPt,headR,headFill,amb.vehInk,.45)
     }
     // 车头灯与尾灯细微光点（深色蓝图模式下增强道路流光质感）。
     const dotR=clamp(s*.055,.85,1.8)
@@ -899,8 +906,8 @@ export function city(canvas: any, handlers: any){
     // 将动态行人与道路汽车统一按深度穿插进楼体绘制队列，实现真实的楼前经过/楼后遮挡。
     const streetActors: Array<{ kind: 'ped' | 'veh'; d: number; item: any }> = []
     if(!svg&&settings.ambient){
-      if(s>6.5)for(const ped of ambient.pedestrians)streetActors.push({ kind: 'ped', d: depth(ped), item: ped })
-      if(s>4.2)for(const veh of ambient.vehicles)streetActors.push({ kind: 'veh', d: depth(veh), item: veh })
+      if(s>3.6)for(const ped of ambient.pedestrians)streetActors.push({ kind: 'ped', d: depth(ped), item: ped })
+      if(s>2.2)for(const veh of ambient.vehicles)streetActors.push({ kind: 'veh', d: depth(veh), item: veh })
       streetActors.sort((a,b)=>a.d-b.d)
     }
     let actorIdx=0
