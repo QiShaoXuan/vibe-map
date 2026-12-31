@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ARCH_CATALOG, DIAGNOSTIC_CATALOG, openGuide, renderAircraftSvg, renderArchSvg, renderVehicleSvg } from '../../src/ui/guide.ts'
+import { ARCH_CATALOG, DIAGNOSTIC_CATALOG, openGuide, renderAircraftSvg, renderArchSvg, renderPedestrianSvg, renderVehicleSvg } from '../../src/ui/guide.ts'
 import { AIRCRAFT_KINDS, VEHICLE_KINDS } from '../../src/city/ambient.ts'
 
 class MockNode {
@@ -118,8 +118,16 @@ test('12 种建筑图鉴、5 种汽车与 4 种飞行器在浅/深双主题下�
       assert.match(svg, /<path d="M/)
       assert.doesNotMatch(svg, /NaN|undefined|Infinity/)
     }
+    for (const role of ['porter', 'wanderer'] as const) {
+      const svg = renderPedestrianSvg(role, theme)
+      assert.match(svg, /^<svg[^>]+viewBox="[^"]+"/)
+      assert.match(svg, /<path d="M/)
+      assert.doesNotMatch(svg, /NaN|undefined|Infinity/)
+    }
   }
-  // 深浅双主题配色应有明确区分。
+  // 深浅双主题配色应有明确区分，送货员与闲散人等图形不同。
+  assert.notEqual(renderPedestrianSvg('porter', 'light'), renderPedestrianSvg('wanderer', 'light'))
+  assert.notEqual(renderPedestrianSvg('porter', 'light'), renderPedestrianSvg('porter', 'dark'))
   assert.notEqual(renderAircraftSvg('jet', 'light'), renderAircraftSvg('jet', 'dark'))
   assert.notEqual(renderVehicleSvg('suv', 'light'), renderVehicleSvg('suv', 'dark'))
   assert.notEqual(renderVehicleSvg('delivery', 'light'), renderVehicleSvg('delivery', 'dark'))

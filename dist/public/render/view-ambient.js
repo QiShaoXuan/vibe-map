@@ -1,4 +1,4 @@
-// 城市动态配景绘制：行人、道路车辆、空中飞行器与地面投影。
+// 城市动态配景绘制：闲散行人、搬货送货员、道路车辆、空中飞行器与地面投影。
 import { aircraftGeometry, vehicleGeometry } from "../city/ambient.js";
 import { clamp } from "./view-types.js";
 export function drawPersonAt(rt, u, v, scalePx) {
@@ -11,6 +11,28 @@ export function drawPersonAt(rt, u, v, scalePx) {
     const head = pt(0, .84);
     rt.circle2d(head[0], head[1], clamp(.065 * scalePx, .8, 2.1), inkA, null, 0);
     rt.path([pt(-.13, .40), pt(0, .66), pt(.13, .44)], null, inkA, .68);
+}
+function drawCarriedCargo(rt, p, pt3, scalePx, bounce) {
+    const a0 = .10, a1 = .46, s0 = -.18, s1 = .18, z0 = .42 + bounce, z1 = .76 + bounce;
+    const b00 = pt3(a0, s0, z0), b10 = pt3(a1, s0, z0), b11 = pt3(a1, s1, z0), b01 = pt3(a0, s1, z0);
+    const t00 = pt3(a0, s0, z1), t10 = pt3(a1, s0, z1), t11 = pt3(a1, s1, z1), t01 = pt3(a0, s1, z1);
+    const faces = [
+        { pts: [b00, b10, t10, t00], fill: p.ambient.cargoSide },
+        { pts: [b10, b11, t11, t10], fill: p.ambient.cargoSide },
+        { pts: [b11, b01, t01, t11], fill: p.ambient.cargoSide },
+        { pts: [b01, b00, t00, t01], fill: p.ambient.cargoSide },
+        { pts: [t00, t10, t11, t01], fill: p.ambient.cargoTop },
+    ].map(f => ({
+        fill: f.fill,
+        proj: f.pts.map(rt.project),
+        depth: f.pts.reduce((sum, q) => sum + rt.viewDepth(q), 0) / 4,
+    })).sort((u, v) => u.depth - v.depth);
+    const strokeW = clamp(.045 * scalePx, .5, .95);
+    for (const f of faces)
+        rt.path(f.proj, f.fill, p.ambient.pedInk, strokeW, [], true);
+    // 货箱顶面封箱胶带条，增强“搬货”辨识度。
+    const m0 = rt.project(pt3(a0, 0, z1 + .005)), m1 = rt.project(pt3(a1, 0, z1 + .005));
+    rt.path([m0, m1], null, p.ambient.cargoTape, clamp(.065 * scalePx, .7, 1.35));
 }
 export function drawPedestrian(rt, ped, scalePx) {
     if (ped.alpha <= .02)
@@ -25,20 +47,33 @@ export function drawPedestrian(rt, ped, scalePx) {
     if (sx < -24 || sx > rt.W + 24 || sy < -24 || sy > rt.H + 24)
         return;
     const swing = ped.pauseLeft > 0 ? 0 : Math.sin(ped.stride) * .11;
-    const hx = ped.dx, hy = ped.dy;
-    const sideX = -hy, sideY = hx;
-    const pt = (along, side, z) => rt.project([ped.x + hx * along + sideX * side, ped.y + hy * along + sideY * side, z]);
+    const hx = ped.dx, hy = ped.dy, sideX = -hy, sideY = hx;
+    const pt3 = (along, side, z) => [
+        ped.x + hx * along + sideX * side, ped.y + hy * along + sideY * side, z,
+    ];
+    const pt = (along, side, z) => rt.project(pt3(along, side, z));
     const inkA = p.ambient.pedInk;
     const coat = p.ambient.pedCoats[ped.variant] || p.ambient.pedCoats[0];
     rt.ctx.save();
     rt.ctx.globalAlpha *= ped.alpha;
     const sh = rt.project([ped.x + .06, ped.y + .07, 0]);
     rt.circle2d(sh[0], sh[1], clamp(.09 * scalePx, 1.1, 2.8), p.shadow, null, 0);
+    // 摆动双腿与躯干。
     rt.path([pt(-swing, -.04, 0), pt(0, 0, .40), pt(swing, .04, 0)], null, inkA, clamp(.065 * scalePx, .75, 1.25));
     rt.path([pt(0, 0, .35), pt(0, 0, .72)], null, coat, clamp(.115 * scalePx, 1.0, 2.3));
     const head = pt(0, 0, .85);
     rt.circle2d(head[0], head[1], clamp(.068 * scalePx, .85, 2.2), inkA, null, 0);
-    rt.path([pt(swing * .85, -.11, .42), pt(0, 0, .66), pt(-swing * .85, .11, .44)], null, inkA, clamp(.055 * scalePx, .62, 1.05));
+    if (ped.role === 'porter') {
+        const bounce = Math.abs(Math.sin(ped.stride)) * .035;
+        const armW = clamp(.058 * scalePx, .65, 1.12);
+        // 送货的人：双臂前伸稳稳托举胸前的 3D 货箱。
+        rt.path([pt(0, -.06, .64), pt(.14, -.16, .52 + bounce), pt(.26, -.16, .54 + bounce)], null, inkA, armW);
+        drawCarriedCargo(rt, p, pt3, scalePx, bounce);
+        rt.path([pt(0, .06, .64), pt(.14, .16, .52 + bounce), pt(.26, .16, .54 + bounce)], null, inkA, armW);
+    }
+    else {
+        rt.path([pt(swing * .85, -.11, .42), pt(0, 0, .66), pt(-swing * .85, .11, .44)], null, inkA, clamp(.055 * scalePx, .62, 1.05));
+    }
     rt.ctx.restore();
 }
 export function drawVehicle(rt, v) {

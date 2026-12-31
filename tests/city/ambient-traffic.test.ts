@@ -147,7 +147,7 @@ test('5 种汽车（含 SUV、无巴士）与 3 种骑行者仅沿真实道路�
   assert.equal(tinyWorld.spawnVehicle('delivery'), null)
 })
 
-test('行人、汽车与骑行者从起点建筑物内部出来，沿依赖真实道路通行，进入终点建筑物内部后消失', () => {
+test('送货的人（搬货）沿依赖真实道路进出建筑物，闲散人等脱离依赖链路在全城自由漫步', () => {
   assert.ok(PED_SPAWN_MAX <= 0.55 && VEH_SPAWN_MAX <= 0.85)
   const { plan, towers } = sampleCity()
   const links = [
@@ -157,13 +157,27 @@ test('行人、汽车与骑行者从起点建筑物内部出来，沿依赖真�
   const world = createAmbientWorld({ seed: 303, maxPedestrians: 52, maxVehicles: 34 })
   world.syncCity(plan, towers, links)
   assert.ok(world.network.routes.length >= 1)
+  // 存在依赖链路的城市中应同时包含「送货的人」与「闲散人等」。
+  assert.ok(world.pedestrians.some(p => p.role === 'porter'), '应生成沿依赖链路搬货的送货员')
+  assert.ok(world.pedestrians.some(p => p.role === 'wanderer'), '应生成自由漫步的闲散人等')
+  for (const w of world.pedestrians.filter(p => p.role === 'wanderer')) {
+    assert.equal(w.route, null, '闲散人等不应绑定模块依赖链路')
+    assert.equal(w.portal, null, '闲散人等不应绑定建筑出入口')
+  }
+
   world.reset()
-  const ped = world.spawnPedestrian(false)!, rider = world.spawnVehicle('delivery', false)!
-  assert.equal(ped.phase, 'exiting'); assert.equal(rider.phase, 'exiting')
-  assert.equal(ped.portal?.buildingId, ped.route?.from); assert.equal(rider.portal?.buildingId, rider.route?.from)
+  const porter = world.spawnPedestrian(false, 'porter')!
+  const wanderer = world.spawnPedestrian(false, 'wanderer')!
+  const rider = world.spawnVehicle('delivery', false)!
+  assert.equal(porter.role, 'porter'); assert.equal(porter.phase, 'exiting')
+  assert.equal(porter.portal?.buildingId, porter.route?.from)
+  assert.equal(wanderer.role, 'wanderer'); assert.equal(wanderer.route, null); assert.equal(wanderer.phase, 'travel')
+  assert.equal(rider.phase, 'exiting'); assert.equal(rider.portal?.buildingId, rider.route?.from)
   assert.equal(vehicleGeometry(rider).fills.length, 0)
 
-  let riderClip = false, riderTravel = false, riderEnter = false, pedTravel = false, pedEnter = false
+  const wStartX = wanderer.x, wStartY = wanderer.y
+  let wMoved = false, wEnteredBuilding = false
+  let riderClip = false, riderTravel = false, riderEnter = false, porterTravel = false, porterEnter = false
   for (let i = 0; i < 800; i++) {
     world.step(0.05)
     const curR = world.vehicles.find(v => v.id === rider.id)
@@ -172,16 +186,23 @@ test('行人、汽车与骑行者从起点建筑物内部出来，沿依赖真�
       if (curR.phase === 'travel') { riderTravel = true; assert.ok(world.network.edges[curR.edgeId]?.isRoad) }
       if (curR.phase === 'entering' && curR.portal?.buildingId === curR.route?.to) riderEnter = true
     }
-    const curP = world.pedestrians.find(p => p.id === ped.id)
+    const curP = world.pedestrians.find(p => p.id === porter.id)
     if (curP) {
-      if (curP.phase === 'travel') pedTravel = true
-      if (curP.phase === 'entering' && curP.portal?.buildingId === curP.route?.to) pedEnter = true
+      if (curP.phase === 'travel') porterTravel = true
+      if (curP.phase === 'entering' && curP.portal?.buildingId === curP.route?.to) porterEnter = true
     }
-    if (!curR && !curP) break
+    const curW = world.pedestrians.find(p => p.id === wanderer.id)
+    if (curW) {
+      if (Math.hypot(curW.x - wStartX, curW.y - wStartY) > 1.0) wMoved = true
+      if (curW.phase !== 'travel' || curW.portal !== null) wEnteredBuilding = true
+    }
+    if (!curR && !curP && !curW) break
   }
-  assert.ok(riderClip && riderTravel && riderEnter && pedTravel && pedEnter)
+  assert.ok(riderClip && riderTravel && riderEnter && porterTravel && porterEnter)
+  assert.ok(wMoved, '闲散人等应在城中自由漫步移动')
+  assert.equal(wEnteredBuilding, false, '闲散人等不应进入建筑物或绑定依赖链路')
   assert.equal(world.vehicles.some(v => v.id === rider.id), false)
-  assert.equal(world.pedestrians.some(p => p.id === ped.id), false)
+  assert.equal(world.pedestrians.some(p => p.id === porter.id), false)
 })
 
 test('三层物理分道、对向不顶牛、高流通率压测与 1.8 秒反拥堵自动疏解', () => {

@@ -173,7 +173,7 @@ export function createAmbientWorld(options = {}) {
         },
         spawnAircraft(forcedKind) { return spawnAircraftOn(st, forcedKind); },
         spawnVehicle(forcedKind, prewarm = false) { return spawnVehicle(st, forcedKind, prewarm); },
-        spawnPedestrian(prewarm = false) { return spawnPedestrian(st, prewarm); },
+        spawnPedestrian(prewarm = false, forcedRole) { return spawnPedestrian(st, prewarm, forcedRole); },
         get pedestrians() { return st.pedestrians; },
         get vehicles() { return st.vehicles; },
         get aircraft() { return st.aircraft; },

@@ -1,7 +1,7 @@
 // VibeMap 架构图鉴与评分体系说明弹窗。
 // 与源码阅读弹窗（reader.ts）共用一致的建筑图纸视觉语言，支持浅色 ARCHIVAL RAG 与深色 DEEP CYANOTYPE。
 import { building, family, styleColor } from '../city/architecture.ts'
-import { aircraftGeometry, vehicleGeometry, type Aircraft, type AircraftKind, type Vehicle, type VehicleKind } from '../city/ambient.ts'
+import { aircraftGeometry, vehicleGeometry, type Aircraft, type AircraftKind, type PedestrianRole, type Vehicle, type VehicleKind } from '../city/ambient.ts'
 import { resolvePalette } from '../city/palette.ts'
 import type { ArchFamily, CityModel, ThemeMode } from '../shared/types.ts'
 
@@ -376,6 +376,22 @@ function renderLinksVfxTab(theme: ThemeMode = 'light'): HTMLElement {
     craftGrid.append(card)
   }
   const vehGrid = el('div', 'vg-arch-grid')
+  for (const [role, name, code, desc] of [
+    ['porter', '送货的人', 'PORTER', '双手搬着 3D 货箱的步行配送员，从依赖起点建筑走出，沿道路送货至目标建筑内部。'],
+    ['wanderer', '闲散人等', 'WANDERER', '脱离模块依赖链路的漫步市民，在全城道路、广场与街区之间自由走动、偶作停顿。'],
+  ] as Array<[PedestrianRole, string, string, string]>) {
+    const card = el('div', 'vg-arch')
+    const preview = el('div', 'vg-preview vg-preview-craft')
+    preview.innerHTML = renderPedestrianSvg(role, theme)
+    const info = el('div', 'vg-arch-info')
+    const head = el('div', 'vg-arch-head')
+    const left = el('span', '')
+    left.append(el('strong', '', name + ' '), el('span', 'vg-arch-code', code))
+    head.append(left)
+    info.append(head, el('div', 'vg-arch-desc', desc))
+    card.append(preview, info)
+    vehGrid.append(card)
+  }
   for (const [kind, name, code, desc] of [
     ['sedan', '经典三厢轿车', 'SEDAN', '标准三厢轮廓，沿依赖箭头对应的真实道路靠右行驶并主动礼让行人。'],
     ['hatchback', '紧凑掀背车', 'HATCHBACK', '短轴高舱两厢造型，穿梭于模块依赖对应的城市干道与支路。'],
@@ -400,11 +416,64 @@ function renderLinksVfxTab(theme: ThemeMode = 'light'): HTMLElement {
   }
 
   wrap.append(
-    el('p', 'vg-lead', '城市动态配景（可在 ⌘K → 图层和剖切中开关）：所有地面行人、5 种汽车与 3 种骑行者均按模块依赖箭头（from → to）在真实道路上寻路通勤——在箭头起点模块处淡入出发、严格沿道路行进并互相防撞礼让，抵达目标模块后渐变淡出；每隔 15–33 秒有 4 种 3D 飞行器渐入掠过天空，全部自动适配浅色与深色蓝图。'),
+    el('p', 'vg-lead', '城市动态配景（可在 ⌘K → 图层和剖切中开关）：「送货的人」、5 种汽车与 3 种骑行者按模块依赖箭头（from → to）从起点建筑内部出发、沿真实道路送达终点建筑内部；「闲散人等」不受依赖链路限制，在全城道路与广场自由漫步；每隔 15–33 秒有 4 种 3D 飞行器渐入掠过天空，全部自动适配浅色与深色蓝图。'),
     vehGrid,
     craftGrid,
   )
   return wrap
+}
+
+/** 渲染「送货的人（搬货）」与「闲散人等」的等轴测浅/深主题 SVG 图鉴缩略图。 */
+export function renderPedestrianSvg(role: PedestrianRole, theme: ThemeMode = 'light'): string {
+  const pal = resolvePalette(theme)
+  const amb = pal.ambient
+  const yaw = Math.PI / 4, pitch = Math.atan(Math.SQRT1_2)
+  const co = Math.cos(yaw), si = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch)
+  const hx = 0.86, hy = 0.51
+  const sx = -hy, sy = hx
+  const proj3 = (along: number, side: number, z: number): [number, number] => {
+    const x = hx * along + sx * side, y = hy * along + sy * side
+    return [x * co - y * si, (x * si + y * co) * sp - z * cp]
+  }
+  const depth3 = (along: number, side: number, z: number) => {
+    const x = hx * along + sx * side, y = hy * along + sy * side
+    return (x * si + y * co) * cp + z * sp
+  }
+  const pStr = (pts: Array<[number, number]>, close = false) =>
+    'M' + pts.map(q => q[0].toFixed(3) + ' ' + q[1].toFixed(3)).join(' L') + (close ? 'Z' : '')
+  const sh = proj3(0.05, 0.05, 0)
+  const head = proj3(0, 0, 0.85)
+  const legs = [proj3(-0.11, -0.04, 0), proj3(0, 0, 0.40), proj3(0.11, 0.04, 0)]
+  const body = [proj3(0, 0, 0.35), proj3(0, 0, 0.72)]
+  const coat = amb.pedCoats[role === 'porter' ? 2 : 1]
+  const out = [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-0.58 -0.92 1.24 1.16" stroke-linejoin="round" stroke-linecap="round">',
+    `<circle cx="${sh[0].toFixed(3)}" cy="${sh[1].toFixed(3)}" r="0.16" fill="${pal.shadow}"/>`,
+    `<path d="${pStr(legs)}" fill="none" stroke="${amb.pedInk}" stroke-width="0.048"/>`,
+    `<path d="${pStr(body)}" fill="none" stroke="${coat}" stroke-width="0.095"/>`,
+    `<circle cx="${head[0].toFixed(3)}" cy="${head[1].toFixed(3)}" r="0.068" fill="${amb.pedInk}"/>`,
+  ]
+  if (role === 'porter') {
+    const a0 = 0.10, a1 = 0.46, s0 = -0.18, s1 = 0.18, z0 = 0.44, z1 = 0.78
+    const b00 = proj3(a0, s0, z0), b10 = proj3(a1, s0, z0), b11 = proj3(a1, s1, z0), b01 = proj3(a0, s1, z0)
+    const t00 = proj3(a0, s0, z1), t10 = proj3(a1, s0, z1), t11 = proj3(a1, s1, z1), t01 = proj3(a0, s1, z1)
+    const faces = [
+      { pts: [b00, b10, t10, t00], d: (depth3(a0, s0, z0) + depth3(a1, s0, z1)) / 2, fill: amb.cargoSide },
+      { pts: [b10, b11, t11, t10], d: (depth3(a1, s0, z0) + depth3(a1, s1, z1)) / 2, fill: amb.cargoSide },
+      { pts: [b11, b01, t01, t11], d: (depth3(a1, s1, z0) + depth3(a0, s1, z1)) / 2, fill: amb.cargoSide },
+      { pts: [b01, b00, t00, t01], d: (depth3(a0, s1, z0) + depth3(a0, s0, z1)) / 2, fill: amb.cargoSide },
+      { pts: [t00, t10, t11, t01], d: (depth3(a0, s0, z1) + depth3(a1, s1, z1)) / 2 + 0.01, fill: amb.cargoTop },
+    ].sort((u, v) => u.d - v.d)
+    out.push(`<path d="${pStr([proj3(0, -0.06, 0.64), proj3(0.14, -0.16, 0.54), proj3(0.26, -0.16, 0.56)])}" fill="none" stroke="${amb.pedInk}" stroke-width="0.042"/>`)
+    for (const f of faces) out.push(`<path d="${pStr(f.pts, true)}" fill="${f.fill}" stroke="${amb.pedInk}" stroke-width="0.028"/>`)
+    out.push(`<path d="${pStr([proj3(a0, 0, z1 + 0.006), proj3(a1, 0, z1 + 0.006)])}" fill="none" stroke="${amb.cargoTape}" stroke-width="0.045"/>`)
+    out.push(`<path d="${pStr([proj3(0, 0.06, 0.64), proj3(0.14, 0.16, 0.54), proj3(0.26, 0.16, 0.56)])}" fill="none" stroke="${amb.pedInk}" stroke-width="0.042"/>`)
+  } else {
+    const arms = [proj3(0.09, -0.11, 0.42), proj3(0, 0, 0.66), proj3(-0.09, 0.11, 0.44)]
+    out.push(`<path d="${pStr(arms)}" fill="none" stroke="${amb.pedInk}" stroke-width="0.042"/>`)
+  }
+  out.push('</svg>')
+  return out.join('')
 }
 
 /** 用真实 3D 车辆/骑行者几何引擎渲染浅/深主题 SVG 缩略图。 */

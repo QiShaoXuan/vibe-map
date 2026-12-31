@@ -6,6 +6,7 @@ export type AircraftKind = 'glider' | 'prop' | 'jet' | 'airship'
 export type CarKind = 'sedan' | 'hatchback' | 'coupe' | 'suv' | 'truck'
 export type RiderKind = 'cyclist' | 'moto' | 'delivery'
 export type VehicleKind = CarKind | RiderKind
+export type PedestrianRole = 'wanderer' | 'porter'
 export type CommuterPhase = 'exiting' | 'travel' | 'entering'
 
 export interface BuildingPortal {
@@ -103,6 +104,7 @@ export interface WalkNetwork {
 
 export interface Pedestrian {
   id: number
+  role: PedestrianRole
   mode: 'road' | 'plaza'
   phase: CommuterPhase
   portal: BuildingPortal | null

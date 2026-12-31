@@ -1,4 +1,6 @@
-// 城市动态行人仿真：走出建筑 -> 独立最外侧人行道/广场漫步 -> 走入目标建筑消失。
+// 城市动态行人仿真：
+// - porter（送货的人）：沿模块依赖链路从起点建筑搬货走出 -> 道路通行 -> 进入目标建筑消失；
+// - wanderer（闲散人等）：脱离模块依赖链路，在全城道路、广场与街区步行道间自由漫步并自然淡入淡出。
 import { PED_SPAWN_MAX, PED_SPAWN_MIN, clamp, smoothstep, } from "./ambient-types.js";
 import { pointInObstacle, portalOutDist } from "./ambient-spatial.js";
 import { findNearbyBuildingPortal, pedBlockedByVehicleBody, pickDependencyRoute, targetPedCount, } from "./ambient-state.js";
@@ -9,7 +11,7 @@ export function startPedFadeOut(p) {
     p.fadeOutElapsed = 0;
     p.fadeOutStartAlpha = Math.max(0.05, p.alpha);
 }
-function enterBuildingForPed(st, p, preferredId) {
+function enterBuildingForPorter(st, p, preferredId) {
     const portal = findNearbyBuildingPortal(st, p.x, p.y, 0.45, preferredId, 0.48);
     if (!portal) {
         startPedFadeOut(p);
@@ -56,7 +58,7 @@ function updatePedPosition(st, p, smooth = false) {
     p.dy = Math.cos(p.angle) * p.angularDir;
     return true;
 }
-function spawnRoutedPedestrian(st, prewarm) {
+function spawnPorter(st, prewarm) {
     for (let attempt = 0; attempt < 10; attempt++) {
         const route = pickDependencyRoute(st);
         if (!route)
@@ -74,9 +76,9 @@ function spawnRoutedPedestrian(st, prewarm) {
         const roadX = edge.ax + (edge.bx - edge.ax) * t + edge.nx * laneOffset;
         const roadY = edge.ay + (edge.by - edge.ay) * t + edge.ny * laneOffset;
         const portal = !prewarm ? findNearbyBuildingPortal(st, roadX, roadY, 0.45, route.from, 0.48) : null;
-        const speed = 0.72 + st.rand() * 0.45;
+        const speed = 0.66 + st.rand() * 0.36;
         const ped = {
-            id: st.nextId++, mode: 'road', phase: portal ? 'exiting' : 'travel', portal, portalT: 0,
+            id: st.nextId++, role: 'porter', mode: 'road', phase: portal ? 'exiting' : 'travel', portal, portalT: 0,
             edgeId: edge.id, dir: s.dir, t, laneOffset, route, routeStep: stepIdx,
             fromId: route.from, toId: route.to, plazaIndex: -1, angle: 0, radius: 0, angularDir: 1,
             x: portal ? portal.inX : 0, y: portal ? portal.inY : 0,
@@ -94,14 +96,14 @@ function spawnRoutedPedestrian(st, prewarm) {
     }
     return null;
 }
-function spawnPlazaPedestrian(st, prewarm) {
+function spawnPlazaWanderer(st, prewarm) {
     for (let attempt = 0; attempt < 6; attempt++) {
         const plazaIndex = Math.floor(st.rand() * st.network.plazas.length);
         const pl = st.network.plazas[plazaIndex];
         const angle = pl.validAngles[Math.floor(st.rand() * pl.validAngles.length)];
-        const life = 14 + st.rand() * 14, age = prewarm ? st.rand() * (life * 0.5) : 0;
+        const life = 16 + st.rand() * 16, age = prewarm ? st.rand() * (life * 0.5) : 0;
         const ped = {
-            id: st.nextId++, mode: 'plaza', phase: 'travel', portal: null, portalT: 0,
+            id: st.nextId++, role: 'wanderer', mode: 'plaza', phase: 'travel', portal: null, portalT: 0,
             edgeId: -1, dir: 1, t: 0, laneOffset: 0, route: null, routeStep: 0,
             plazaIndex, angle, radius: pl.radius * (0.94 + st.rand() * 0.12),
             angularDir: st.rand() < 0.5 ? 1 : -1,
@@ -116,42 +118,55 @@ function spawnPlazaPedestrian(st, prewarm) {
     }
     return null;
 }
-export function spawnPedestrian(st, prewarm = false) {
-    if (st.network.routes.length)
-        return spawnRoutedPedestrian(st, prewarm);
+function spawnWanderer(st, prewarm) {
     const hasRoads = st.network.edges.length > 0, hasPlazas = st.network.plazas.length > 0;
     if (!hasRoads && !hasPlazas)
         return null;
-    if (hasPlazas && (!hasRoads || st.rand() < 0.24))
-        return spawnPlazaPedestrian(st, prewarm);
+    if (hasPlazas && (!hasRoads || st.rand() < 0.28))
+        return spawnPlazaWanderer(st, prewarm);
     for (let attempt = 0; attempt < 10; attempt++) {
         const edge = st.network.edges[Math.floor(st.rand() * st.network.edges.length)];
         const dir = st.rand() < 0.5 ? 1 : -1;
         const t = 0.08 + st.rand() * 0.84;
-        const laneOffset = (st.rand() < 0.5 ? 1 : -1) * edge.maxOffset * (0.94 + st.rand() * 0.06);
-        const roadX = edge.ax + (edge.bx - edge.ax) * t + edge.nx * laneOffset;
-        const roadY = edge.ay + (edge.by - edge.ay) * t + edge.ny * laneOffset;
-        const portal = !prewarm ? findNearbyBuildingPortal(st, roadX, roadY, 0.45, undefined, 0.48) : null;
-        const life = 14 + st.rand() * 14, age = prewarm ? st.rand() * (life * 0.55) : 0;
+        const laneOffset = (st.rand() < 0.5 ? 1 : -1) * edge.maxOffset * (0.92 + st.rand() * 0.08);
+        const life = 16 + st.rand() * 18, age = prewarm ? st.rand() * (life * 0.55) : 0;
         const ped = {
-            id: st.nextId++, mode: 'road', phase: portal ? 'exiting' : 'travel', portal, portalT: 0,
+            id: st.nextId++, role: 'wanderer', mode: 'road', phase: 'travel', portal: null, portalT: 0,
             edgeId: edge.id, dir, t, laneOffset, route: null, routeStep: 0,
             plazaIndex: -1, angle: 0, radius: 0, angularDir: 1,
-            x: portal ? portal.inX : 0, y: portal ? portal.inY : 0,
-            dx: portal ? (portal.roadX - portal.inX) / portal.len : edge.ux * dir,
-            dy: portal ? (portal.roadY - portal.inY) / portal.len : edge.uy * dir,
-            speed: 0.65 + st.rand() * 0.45, stride: st.rand() * Math.PI * 2,
+            x: 0, y: 0, dx: edge.ux * dir, dy: edge.uy * dir,
+            speed: 0.58 + st.rand() * 0.42, stride: st.rand() * Math.PI * 2,
             age, life, fadeInDur: 1.0, fadeOutDur: 1.2, fadingOut: false, fadeOutElapsed: 0, fadeOutStartAlpha: 1,
             pauseLeft: 0, alpha: prewarm ? smoothstep(age / 1.0) : 0, variant: Math.floor(st.rand() * 3),
         };
-        if (portal || updatePedPosition(st, ped, false)) {
+        if (updatePedPosition(st, ped, false)) {
             st.pedestrians.push(ped);
             return ped;
         }
     }
     return null;
 }
-function advanceRoutedPedestrian(st, p, signedStep) {
+export function spawnPedestrian(st, prewarm = false, forcedRole) {
+    if (forcedRole === 'porter')
+        return st.network.routes.length ? spawnPorter(st, prewarm) : null;
+    if (forcedRole === 'wanderer')
+        return spawnWanderer(st, prewarm);
+    if (st.network.routes.length) {
+        let porters = 0, wanderers = 0;
+        for (const p of st.pedestrians)
+            if (p.role === 'porter')
+                porters++;
+            else
+                wanderers++;
+        // 动态均衡：约 58% 为沿依赖链路搬货的送货员，约 42% 为全城自由漫步的闲散人等。
+        const wantPorter = porters === 0 || (porters / Math.max(1, porters + wanderers) < 0.58);
+        if (wantPorter)
+            return spawnPorter(st, prewarm) ?? spawnWanderer(st, prewarm);
+        return spawnWanderer(st, prewarm) ?? spawnPorter(st, prewarm);
+    }
+    return spawnWanderer(st, prewarm);
+}
+function advancePorterRoute(st, p, signedStep) {
     const route = p.route;
     let remaining = signedStep, hops = 0;
     while (Math.abs(remaining) > 1e-5 && hops++ < 6) {
@@ -176,7 +191,7 @@ function advanceRoutedPedestrian(st, p, signedStep) {
         if (nextStepIdx < 0 || nextStepIdx >= route.steps.length) {
             p.t = targetT;
             updatePedPosition(st, p, true);
-            enterBuildingForPed(st, p, forward ? p.toId : p.fromId);
+            enterBuildingForPorter(st, p, forward ? p.toId : p.fromId);
             return;
         }
         const nextS = route.steps[nextStepIdx], nextEdge = st.network.edges[nextS.edgeId];
@@ -196,9 +211,7 @@ function advanceRoutedPedestrian(st, p, signedStep) {
         remaining = forward ? leftover : -leftover;
     }
 }
-function advanceRoadPedestrian(st, p, signedStep) {
-    if (p.route)
-        return advanceRoutedPedestrian(st, p, signedStep);
+function advanceWandererRoad(st, p, signedStep) {
     let remaining = signedStep, hops = 0;
     while (Math.abs(remaining) > 1e-5 && hops++ < 4) {
         const edge = st.network.edges[p.edgeId];
@@ -219,16 +232,18 @@ function advanceRoadPedestrian(st, p, signedStep) {
         const nodeId = hitEnd ? edge.b : edge.a;
         const candidates = (st.network.nodes[nodeId]?.edges ?? []).filter(eid => eid !== edge.id);
         if (!candidates.length) {
+            // 闲散人等遇到道路尽头直接掉头自由折返，继续在城中漫步。
             p.t = hitEnd ? 1 : 0;
+            p.dir = (-p.dir);
+            p.laneOffset = -p.laneOffset;
             updatePedPosition(st, p, true);
-            enterBuildingForPed(st, p);
             return;
         }
         const curDx = edge.ux * moveDir, curDy = edge.uy * moveDir;
         let chosenId = candidates[0], bestScore = -Infinity;
         for (const eid of candidates) {
             const e2 = st.network.edges[eid], dir2 = e2.a === nodeId ? 1 : -1;
-            const score = ((e2.ux * dir2) * curDx + (e2.uy * dir2) * curDy) * 0.65 + st.rand() * 0.75;
+            const score = ((e2.ux * dir2) * curDx + (e2.uy * dir2) * curDy) * 0.45 + st.rand() * 0.95;
             if (score > bestScore) {
                 bestScore = score;
                 chosenId = eid;
@@ -306,10 +321,6 @@ export function stepPedestrians(st, dt, scrubStep) {
                 st.pedestrians.splice(i, 1);
             continue;
         }
-        if (!p.route && p.mode === 'road' && p.age >= p.life - 1.4) {
-            enterBuildingForPed(st, p);
-            continue;
-        }
         if (p.age >= p.life) {
             st.pedestrians.splice(i, 1);
             continue;
@@ -321,7 +332,13 @@ export function stepPedestrians(st, dt, scrubStep) {
         }
         const signedMove = p.speed * st.speedScale * dt + scrubStep * (0.85 + (p.id % 3) * 0.15);
         if (p.mode === 'road') {
-            advanceRoadPedestrian(st, p, signedMove);
+            if (p.role === 'porter' && p.route)
+                advancePorterRoute(st, p, signedMove);
+            else {
+                advanceWandererRoad(st, p, signedMove);
+                if (!st.timelinePlaying && Math.abs(scrubStep) < 1e-3 && st.rand() < dt * 0.06)
+                    p.pauseLeft = 0.8 + st.rand() * 1.5;
+            }
             p.stride += Math.abs(signedMove) * 7.5;
         }
         else {
@@ -365,7 +382,7 @@ export function syncPedestriansToNetwork(st, routeByKey) {
             startPedFadeOut(p);
             continue;
         }
-        if (p.route && p.fromId && p.toId) {
+        if (p.role === 'porter' && p.route && p.fromId && p.toId) {
             const updated = routeByKey.get(p.fromId + '->' + p.toId);
             if (!updated) {
                 startPedFadeOut(p);

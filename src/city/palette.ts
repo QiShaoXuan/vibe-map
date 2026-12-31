@@ -58,6 +58,9 @@ export interface VibePalette {
   ambient: {
     pedInk: string
     pedCoats: [string, string, string]
+    cargoTop: string
+    cargoSide: string
+    cargoTape: string
     craftFillTop: string
     craftFillSide: string
     craftFillAccent: string
@@ -141,6 +144,9 @@ export const PALETTES: Record<ThemeMode, VibePalette> = {
     ambient: {
       pedInk: 'rgba(62,58,52,0.82)',
       pedCoats: ['rgba(84,74,64,0.88)', 'rgba(46,118,106,0.86)', 'rgba(148,96,64,0.86)'],
+      cargoTop: 'rgba(226,184,122,0.96)',
+      cargoSide: 'rgba(191,134,76,0.94)',
+      cargoTape: 'rgba(122,74,40,0.82)',
       craftFillTop: 'rgba(255,252,246,0.90)',
       craftFillSide: 'rgba(224,215,200,0.86)',
       craftFillAccent: 'rgba(34,137,119,0.34)',
@@ -222,6 +228,9 @@ export const PALETTES: Record<ThemeMode, VibePalette> = {
     ambient: {
       pedInk: 'rgba(196,226,252,0.88)',
       pedCoats: ['rgba(138,184,230,0.92)', 'rgba(102,212,202,0.90)', 'rgba(226,184,126,0.88)'],
+      cargoTop: 'rgba(232,188,116,0.88)',
+      cargoSide: 'rgba(182,124,68,0.82)',
+      cargoTape: 'rgba(255,236,188,0.86)',
       craftFillTop: 'rgba(180,218,252,0.22)',
       craftFillSide: 'rgba(92,152,208,0.28)',
       craftFillAccent: 'rgba(90,208,226,0.44)',
