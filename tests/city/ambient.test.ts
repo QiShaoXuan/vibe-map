@@ -6,6 +6,8 @@ import {
   AIRCRAFT_MIN_INTERVAL,
   BUILDING_CLEARANCE,
   CAR_KINDS,
+  MAX_VEHICLES_PER_EDGE_DIR,
+  MAX_YIELD_SECONDS,
   PED_SPAWN_MAX,
   RIDER_KINDS,
   VEH_SPAWN_MAX,
@@ -319,4 +321,78 @@ test('飞行器刷新频率较原版 10~22 秒降低三分之一至 15~33 秒', 
   // 接下来的 14 秒内不应刷出第二架（最短间隔 15 秒）
   for (let i = 0; i < 140; i++) world.step(0.1)
   assert.ok(world.aircraft.length <= 1, '14 秒内不应提前刷出第二架飞行器')
+})
+
+test('三层物理分道、对向不顶牛、高流通率压测与 1.8 秒反拥堵自动疏解', () => {
+  assert.equal(MAX_VEHICLES_PER_EDGE_DIR, 2)
+  assert.equal(MAX_YIELD_SECONDS, 1.8)
+
+  const { plan, towers } = sampleCity()
+  const links = [
+    { from: towers[0].id, to: towers[towers.length - 1].id, weight: 6 },
+    { from: towers[1].id, to: towers[towers.length - 2].id, weight: 5 },
+    { from: towers[2].id, to: towers[towers.length - 3].id, weight: 4 },
+    { from: towers[towers.length - 1].id, to: towers[0].id, weight: 4 },
+    { from: towers[towers.length - 2].id, to: towers[1].id, weight: 3 },
+  ]
+  const net = buildWalkNetwork(plan, towers, links)
+
+  // 1. 校验三层物理分道净空：汽车、骑行者与最外侧人行道严格隔离。
+  const carRoads = net.edges.filter(e => e.isRoad && e.carAllowed)
+  assert.ok(carRoads.length > 0, '示例城市应存在机动车道')
+  for (const e of carRoads) {
+    assert.ok(e.maxOffset - e.carLaneOffset >= 0.30 - 1e-6, '人行道与机动车道之间应保留 >=0.30 隔离净空')
+    if (e.riderAllowed && e.riderLaneOffset > e.carLaneOffset) {
+      assert.ok(e.riderLaneOffset - e.carLaneOffset >= 0.22 - 1e-6, '独立非机动车道与机动车道净空 >=0.22')
+      assert.ok(e.maxOffset - e.riderLaneOffset >= 0.24 - 1e-6, '独立非机动车道与人行道净空 >=0.24')
+    }
+  }
+
+  // 2. 400 帧高密度混合双向依赖压测：流畅巡航占比 >= 88%，停滞 <= 8%，零碰撞。
+  const world = createAmbientWorld({ seed: 8888, maxPedestrians: 52, maxVehicles: 34 })
+  world.syncCity(plan, towers, links)
+  let totalSamples = 0, movingSamples = 0, stoppedSamples = 0
+  for (let i = 0; i < 400; i++) {
+    world.step(0.05)
+    for (let a = 0; a < world.vehicles.length; a++) {
+      const v = world.vehicles[a]
+      if (v.alpha > 0.25 && !v.fadingOut) {
+        totalSamples++
+        const ratio = v.speed / v.maxSpeed
+        if (ratio >= 0.45) movingSamples++
+        else if (ratio < 0.1) stoppedSamples++
+      }
+      for (const p of world.pedestrians) {
+        if (p.alpha > 0.05 && v.alpha > 0.05) {
+          assert.equal(pointHitsVehicle(p.x, p.y, v, 0.02), false, '高密度压测中不应发生车人碰撞')
+        }
+      }
+      for (let b = a + 1; b < world.vehicles.length; b++) {
+        const o = world.vehicles[b]
+        if (v.alpha <= 0.15 || o.alpha <= 0.15) continue
+        const d = Math.hypot(v.x - o.x, v.y - o.y)
+        assert.ok(d >= Math.min(v.width, o.width) * 0.65, '车辆与骑行者之间不应重叠穿模')
+      }
+    }
+  }
+  const movingPct = (movingSamples / Math.max(1, totalSamples)) * 100
+  const stoppedPct = (stoppedSamples / Math.max(1, totalSamples)) * 100
+  assert.ok(movingPct >= 88, `巡航流畅率应 >= 88%，实际为 ${movingPct.toFixed(2)}%`)
+  assert.ok(stoppedPct <= 8, `停滞率应 <= 8%，实际为 ${stoppedPct.toFixed(2)}%`)
+
+  // 3. 持续受阻超过 1.8 秒时，应触发反拥堵平滑淡出疏解而非永久堵死。
+  const jamWorld = createAmbientWorld({ seed: 91, maxPedestrians: 0, maxVehicles: 0 })
+  jamWorld.syncCity(plan, towers)
+  jamWorld.reset()
+  const car = jamWorld.spawnVehicle('sedan', true)
+  const blocker = jamWorld.spawnPedestrian(true)
+  assert.ok(car && blocker)
+  car.alpha = 1
+  blocker.alpha = 1
+  blocker.pauseLeft = 20
+  blocker.x = car.x + car.dx * (car.length * 0.5 + 0.35)
+  blocker.y = car.y + car.dy * (car.length * 0.5 + 0.35)
+  const carId = car.id
+  for (let i = 0; i < 60; i++) jamWorld.step(0.05) // 3.0s > 1.8s + 0.3s 淡出
+  assert.equal(jamWorld.vehicles.some(v => v.id === carId), false, '持续受阻超过 1.8 秒后车辆应平滑淡出疏解')
 })
