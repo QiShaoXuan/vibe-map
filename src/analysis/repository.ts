@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import type { CommitFrame, FileAnalysis, FileFact, RepoSnapshot } from '../shared/types.ts'
 import { analyze, createBudget, resolveImports, supported } from './analyzer.ts'
 import { PersistentAnalysisCache, type FileStampRecord } from './disk-cache.ts'
-import { safePath } from '../server/activity.ts'
+import { safePath } from '../shared/path.ts'
 
 const MAX_BYTES = 1024 * 1024
 const MAX_FILES = 12000

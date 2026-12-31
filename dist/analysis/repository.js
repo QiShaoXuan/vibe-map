@@ -6,7 +6,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rea
 import { join } from 'node:path';
 import { analyze, createBudget, resolveImports, supported } from "./analyzer.js";
 import { PersistentAnalysisCache } from "./disk-cache.js";
-import { safePath } from "../server/activity.js";
+import { safePath } from "../shared/path.js";
 const MAX_BYTES = 1024 * 1024;
 const MAX_FILES = 12000;
 const HISTORY_LIMIT = 4000, FRAME_LIMIT = 240;

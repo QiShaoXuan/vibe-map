@@ -7,12 +7,8 @@ import { constants } from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-const excluded = /^(?:\.git|\.hg|\.svn|node_modules|bower_components|vendor|dist|build|target|coverage|out|\.next|\.cache|\.turbo|\.venv|venv|__pycache__|\.terraform|\.build|\.gradle|Pods|DerivedData|\.DS_Store)$/i;
-const sensitive = /^(?:\.env(?:\.|$)|\.ssh$|\.aws$|\.gnupg$|\.kube$|\.docker$)|(?:^|[_.-])(?:secrets?|credentials?|passwords?|private[_-]?keys?|api[_-]?keys?|id_rsa|id_ed25519|service[_-]?account)(?:$|[_.-])/i;
-export function safePath(filePath) {
-    return typeof filePath === 'string' && !/[\x00-\x1f\\]/.test(filePath) &&
-        !filePath.split('/').some(p => !p || p === '.' || p === '..' || excluded.test(p) || sensitive.test(p));
-}
+import { safePath } from "../shared/path.js";
+export { safePath };
 const classes = [
     ['edit', /edit|patch|replace/], ['write', /write|create/],
     ['read', /read|view|cat/], ['search', /grep|glob|search|find/],
@@ -47,6 +43,37 @@ function scopedPath(root, value) {
     }
     return rel;
 }
+function resolveToolTarget(event, root) {
+    const tool = event.params ?? event.item ?? event.function ?? event;
+    const name = tool.tool_name ?? tool.tool ?? tool.name;
+    if (typeof name !== 'string')
+        return;
+    const kind = classes.find(([, pattern]) => pattern.test(name.toLowerCase()))?.[0];
+    if (!kind)
+        return;
+    let input = tool.tool_input ?? tool.input ?? tool.arguments ?? tool.args ?? {};
+    if (typeof input === 'string') {
+        try {
+            input = JSON.parse(input);
+        }
+        catch {
+            input = {};
+        }
+    }
+    const cwd = tool.cwd ?? event.cwd ?? '.';
+    if (typeof cwd !== 'string' || cwd.includes('://') || cwd.split('/').includes('..'))
+        return;
+    const target = input?.file_path ?? input?.path ?? input?.Path ?? input?.filePath ?? input?.TargetFile ?? input?.AbsolutePath ?? input?.directory ??
+        input?.workdir ?? input?.cwd ?? tool.file_path ?? tool.path;
+    if (target == null) {
+        if (kind === 'read' || kind === 'write' || kind === 'edit')
+            return;
+        return { kind, targetPath: cwd };
+    }
+    if (typeof target !== 'string' || !target || target.includes('://') || target.split('/').includes('..'))
+        return;
+    return { kind, targetPath: isAbsolute(target) ? target : resolve(root, cwd, target) };
+}
 export function normalizeActivity(event, root, direct = false) {
     if (!event || typeof event !== 'object' || Array.isArray(event))
         return;
@@ -62,37 +89,11 @@ export function normalizeActivity(event, root, direct = false) {
         targetPath = event.path;
     }
     else {
-        const tool = event.params ?? event.item ?? event.function ?? event;
-        const name = tool.tool_name ?? tool.tool ?? tool.name;
-        if (typeof name !== 'string')
+        const resolved = resolveToolTarget(event, root);
+        if (!resolved)
             return;
-        kind = classes.find(([, pattern]) => pattern.test(name.toLowerCase()))?.[0];
-        if (!kind)
-            return;
-        let input = tool.tool_input ?? tool.input ?? tool.arguments ?? tool.args ?? {};
-        if (typeof input === 'string') {
-            try {
-                input = JSON.parse(input);
-            }
-            catch {
-                input = {};
-            }
-        }
-        const cwd = tool.cwd ?? event.cwd ?? '.';
-        if (typeof cwd !== 'string' || cwd.includes('://') || cwd.split('/').includes('..'))
-            return;
-        const target = input?.file_path ?? input?.path ?? input?.Path ?? input?.filePath ?? input?.TargetFile ?? input?.AbsolutePath ?? input?.directory ??
-            input?.workdir ?? input?.cwd ?? tool.file_path ?? tool.path;
-        if (target == null) {
-            if (kind === 'read' || kind === 'write' || kind === 'edit')
-                return;
-            targetPath = cwd;
-        }
-        else {
-            if (typeof target !== 'string' || !target || target.includes('://') || target.split('/').includes('..'))
-                return;
-            targetPath = isAbsolute(target) ? target : resolve(root, cwd, target);
-        }
+        kind = resolved.kind;
+        targetPath = resolved.targetPath;
     }
     const local = scopedPath(root, targetPath);
     if (!local)
@@ -104,13 +105,91 @@ export function normalizeActivity(event, root, direct = false) {
     return { action: kind, path: local };
 }
 const MAX_LINE = 262144;
+function emitClaudeBlock(block, cwd, emit) {
+    if (block?.type === 'tool_use' || block?.type === 'server_tool_use') {
+        emit({ name: block.name, input: block.input, cwd }, block.id);
+    }
+}
+function handleStreamEvent(event, blocks, emit) {
+    const part = event.event, index = part?.index;
+    if (part?.type === 'message_start' || part?.type === 'message_stop')
+        blocks.clear();
+    if (!Number.isSafeInteger(index) || index < 0)
+        return;
+    if (part.type === 'content_block_start') {
+        blocks.delete(index);
+        const block = part.content_block;
+        if (blocks.size < 8 && (block?.type === 'tool_use' || block?.type === 'server_tool_use')) {
+            blocks.set(index, { block, text: '' });
+        }
+        return;
+    }
+    const state = blocks.get(index);
+    if (!state)
+        return;
+    if (part.type === 'content_block_delta' && part.delta?.type === 'input_json_delta') {
+        const fragment = part.delta.partial_json;
+        if (typeof fragment !== 'string' || state.text.length + fragment.length > MAX_LINE)
+            blocks.delete(index);
+        else
+            state.text += fragment;
+    }
+    else if (part.type === 'content_block_stop') {
+        blocks.delete(index);
+        if (state.text) {
+            try {
+                emitClaudeBlock({ ...state.block, input: JSON.parse(state.text) }, event.cwd, emit);
+            }
+            catch { }
+        }
+        else
+            emitClaudeBlock(state.block, event.cwd, emit);
+    }
+}
+function handleCodexItem(event, emit) {
+    const item = event.item;
+    if (!item || item.status === 'failed')
+        return;
+    const cwd = item.cwd ?? event.cwd;
+    if (item.type === 'file_change' && Array.isArray(item.changes)) {
+        for (const change of item.changes) {
+            if (!change || typeof change.path !== 'string')
+                continue;
+            emit({ name: ['add', 'create'].includes(change.kind) ? 'Write' : 'Edit', path: change.path, cwd }, item.id);
+        }
+    }
+    else if (item.type === 'command_execution') {
+        const parsed = item.parsed_command ?? item.parsedCommand;
+        let structured = false;
+        if (Array.isArray(parsed)) {
+            for (const op of parsed) {
+                if (!['read', 'search', 'list_files'].includes(op?.type))
+                    continue;
+                structured = true;
+                emit({ name: op.type === 'read' ? 'Read' : 'Search', path: op.path, cwd }, item.id);
+            }
+        }
+        if (!structured)
+            emit({ name: 'Command', cwd }, item.id);
+    }
+    else if (item.type === 'mcp_tool_call' || item.type === 'dynamic_tool_call') {
+        emit({ name: item.tool ?? item.name, arguments: item.arguments, cwd }, item.id);
+    }
+    else if (item.type === 'collab_tool_call')
+        emit({ name: 'Agent', cwd }, item.id);
+    else if (item.type === 'web_search')
+        emit({ name: 'Search', cwd }, item.id);
+    else if (item.type === 'function_call')
+        emit({ ...item, cwd }, item.call_id ?? item.id);
+}
 export function createActivityParser(root) {
-    const seen = new Map(), blocks = new Map();
-    function parse(event) {
+    const seen = new Map();
+    const blocks = new Map();
+    return function parse(event) {
         if (!event || typeof event !== 'object' || Array.isArray(event))
             return [];
         const events = [];
-        function emit(tool, id) {
+        const emit = (tool, id) => {
             const payload = normalizeActivity(tool, root);
             if (!payload)
                 return;
@@ -123,12 +202,7 @@ export function createActivityParser(root) {
                 seen.set(key, true);
             }
             events.push(payload);
-        }
-        function claude(block) {
-            if (block?.type === 'tool_use' || block?.type === 'server_tool_use') {
-                emit({ name: block.name, input: block.input, cwd: event.cwd }, block.id);
-            }
-        }
+        };
         if (event.type === 'thread.started' || (event.type === 'system' && event.subtype === 'init')) {
             seen.clear();
             blocks.clear();
@@ -136,83 +210,16 @@ export function createActivityParser(root) {
         else if (event.type === 'assistant') {
             const content = event.message?.content;
             if (Array.isArray(content))
-                content.forEach(claude);
+                content.forEach((b) => emitClaudeBlock(b, event.cwd, emit));
         }
         else if (event.type === 'stream_event') {
-            const part = event.event;
-            const index = part?.index;
-            if (part?.type === 'message_start' || part?.type === 'message_stop')
-                blocks.clear();
-            if (!Number.isSafeInteger(index) || index < 0)
-                return events;
-            if (part.type === 'content_block_start') {
-                blocks.delete(index);
-                const block = part.content_block;
-                if (blocks.size < 8 && (block?.type === 'tool_use' || block?.type === 'server_tool_use')) {
-                    blocks.set(index, { block, text: '' });
-                }
-            }
-            else if (blocks.has(index)) {
-                const state = blocks.get(index);
-                if (part.type === 'content_block_delta' && part.delta?.type === 'input_json_delta') {
-                    const fragment = part.delta.partial_json;
-                    if (typeof fragment !== 'string' || state.text.length + fragment.length > MAX_LINE)
-                        blocks.delete(index);
-                    else
-                        state.text += fragment;
-                }
-                else if (part.type === 'content_block_stop') {
-                    blocks.delete(index);
-                    if (state.text) {
-                        try {
-                            claude({ ...state.block, input: JSON.parse(state.text) });
-                        }
-                        catch { }
-                    }
-                    else
-                        claude(state.block);
-                }
-            }
+            handleStreamEvent(event, blocks, emit);
         }
         else if (['item.started', 'item.updated', 'item.completed'].includes(event.type)) {
-            const item = event.item;
-            if (!item || item.status === 'failed')
-                return events;
-            const cwd = item.cwd ?? event.cwd;
-            if (item.type === 'file_change' && Array.isArray(item.changes)) {
-                for (const change of item.changes) {
-                    if (!change || typeof change.path !== 'string')
-                        continue;
-                    const name = ['add', 'create'].includes(change.kind) ? 'Write' : 'Edit';
-                    emit({ name, path: change.path, cwd }, item.id);
-                }
-            }
-            else if (item.type === 'command_execution') {
-                const parsed = item.parsed_command ?? item.parsedCommand;
-                let structured = false;
-                if (Array.isArray(parsed)) {
-                    for (const op of parsed) {
-                        if (!['read', 'search', 'list_files'].includes(op?.type))
-                            continue;
-                        structured = true;
-                        emit({ name: op.type === 'read' ? 'Read' : 'Search', path: op.path, cwd }, item.id);
-                    }
-                }
-                if (!structured)
-                    emit({ name: 'Command', cwd }, item.id);
-            }
-            else if (item.type === 'mcp_tool_call' || item.type === 'dynamic_tool_call') {
-                emit({ name: item.tool ?? item.name, arguments: item.arguments, cwd }, item.id);
-            }
-            else if (item.type === 'collab_tool_call')
-                emit({ name: 'Agent', cwd }, item.id);
-            else if (item.type === 'web_search')
-                emit({ name: 'Search', cwd }, item.id);
-            else if (item.type === 'function_call')
-                emit({ ...item, cwd }, item.call_id ?? item.id);
+            handleCodexItem(event, emit);
         }
         else if (event.type === 'tool_use' || event.type === 'server_tool_use') {
-            claude(event);
+            emitClaudeBlock(event, event.cwd, emit);
         }
         else if (event.type === 'function_call' || event.type === 'response.output_item.done') {
             const tool = event.item ?? event;
@@ -223,8 +230,7 @@ export function createActivityParser(root) {
             emit(event, event.tool_use_id ?? event.call_id);
         }
         return events;
-    }
-    return parse;
+    };
 }
 function post(event, port, signal) {
     const body = JSON.stringify(event);
@@ -241,15 +247,27 @@ function post(event, port, signal) {
         req.end(body);
     });
 }
-async function relay(root, port, args) {
-    if (!statSync(root).isDirectory() || !Number.isInteger(port) || port < 1 || port > 65535) {
-        throw new Error('invalid arguments');
+function spawnRelayChild(root, args, onOutputError) {
+    const child = spawn(args[0], args.slice(1), { cwd: root, shell: false, stdio: ['inherit', 'pipe', 'inherit'] });
+    process.stdout.on('error', onOutputError);
+    const exit = new Promise(resolveExit => {
+        child.once('error', () => resolveExit(127));
+        child.once('close', (code, signal) => resolveExit(code ?? 128 + ((signal && constants.signals[signal]) || 0)));
+    });
+    const handlers = new Map();
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+        const forward = () => { if (child.exitCode === null && !child.signalCode)
+            child.kill(signal); };
+        process.on(signal, forward);
+        handlers.set(signal, forward);
     }
-    const parse = createActivityParser(root), decoder = new StringDecoder('utf8');
-    const stop = new AbortController();
-    let sent = 0, skipped = 0, failed = 0, line = '', overflow = false, pending = 0;
+    return { child, exit, handlers };
+}
+function createRelayDispatcher(root, port, stop) {
+    const parse = createActivityParser(root);
+    let sent = 0, skipped = 0, failed = 0, pending = 0;
     let queue = Promise.resolve();
-    function enqueue(event) {
+    const enqueue = (event) => {
         if (pending >= 256) {
             failed++;
             return;
@@ -268,12 +286,9 @@ async function relay(root, port, args) {
             }
             failed++;
         });
-    }
-    function flush() {
-        const data = line;
-        line = '';
+    };
+    const flushLine = (data, overflow) => {
         if (overflow) {
-            overflow = false;
             skipped++;
             return;
         }
@@ -289,74 +304,72 @@ async function relay(root, port, args) {
             return;
         }
         events.forEach(enqueue);
-    }
-    let child;
-    let exit;
-    let outputFailed = false;
-    const handlers = new Map();
-    function closeOutput() {
-        outputFailed = true;
-        if (child?.exitCode === null && !child.signalCode)
-            child.kill('SIGTERM');
-    }
-    if (args.length) {
-        child = spawn(args[0], args.slice(1), { cwd: root, shell: false, stdio: ['inherit', 'pipe', 'inherit'] });
-        process.stdout.on('error', closeOutput);
-        exit = new Promise(resolveExit => {
-            child.once('error', () => resolveExit(127));
-            child.once('close', (code, signal) => resolveExit(code ?? 128 + ((signal && constants.signals[signal]) || 0)));
-        });
-        for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-            const forward = () => { if (child?.exitCode === null && !child.signalCode)
-                child.kill(signal); };
-            process.on(signal, forward);
-            handlers.set(signal, forward);
-        }
-    }
-    try {
-        for await (const bytes of (child?.stdout ?? process.stdin)) {
-            if (child) {
-                if (outputFailed)
+    };
+    return { flushLine, getPending: () => pending, wait: () => queue, stats: () => ({ sent, skipped, failed }) };
+}
+async function pumpRelayStream(source, isChild, isOutputFailed, disp) {
+    const decoder = new StringDecoder('utf8');
+    let line = '', overflow = false;
+    for await (const bytes of source) {
+        if (isChild) {
+            if (isOutputFailed())
+                break;
+            if (!process.stdout.write(bytes)) {
+                try {
+                    await once(process.stdout, 'drain');
+                }
+                catch {
                     break;
-                if (!process.stdout.write(bytes)) {
-                    try {
-                        await once(process.stdout, 'drain');
-                    }
-                    catch {
-                        break;
-                    }
                 }
             }
-            const parts = decoder.write(bytes).split('\n');
-            for (const [i, part] of parts.entries()) {
-                if (i)
-                    flush();
-                if (!child && pending >= 128)
-                    await queue;
-                if (line.length + part.length > MAX_LINE)
-                    overflow = true;
-                if (!overflow)
-                    line += part;
+        }
+        const parts = decoder.write(bytes).split('\n');
+        for (const [i, part] of parts.entries()) {
+            if (i) {
+                disp.flushLine(line, overflow);
+                line = '';
+                overflow = false;
             }
+            if (!isChild && disp.getPending() >= 128)
+                await disp.wait();
+            if (line.length + part.length > MAX_LINE)
+                overflow = true;
+            if (!overflow)
+                line += part;
         }
-        if (!outputFailed) {
-            line += decoder.end();
-            flush();
-        }
-        if (child && exit)
-            process.exitCode = await exit;
-        const timer = child && setTimeout(() => stop.abort(), 1500);
-        await queue;
+    }
+    if (!isOutputFailed())
+        disp.flushLine(line + decoder.end(), overflow);
+}
+async function relay(root, port, args) {
+    if (!statSync(root).isDirectory() || !Number.isInteger(port) || port < 1 || port > 65535)
+        throw new Error('invalid arguments');
+    const stop = new AbortController(), disp = createRelayDispatcher(root, port, stop);
+    let outputFailed = false;
+    const proc = args.length ? spawnRelayChild(root, args, () => {
+        outputFailed = true;
+        if (proc?.child.exitCode === null && !proc.child.signalCode)
+            proc.child.kill('SIGTERM');
+    }) : undefined;
+    try {
+        await pumpRelayStream(proc?.child.stdout ?? process.stdin, !!proc, () => outputFailed, disp);
+        if (proc)
+            process.exitCode = await proc.exit;
+        const timer = proc && setTimeout(() => stop.abort(), 1500);
+        await disp.wait();
         if (timer)
             clearTimeout(timer);
     }
     finally {
-        for (const [signal, handler] of handlers)
-            process.off(signal, handler);
-        if (child?.exitCode === null && !child.signalCode)
-            child.kill('SIGTERM');
+        if (proc) {
+            for (const [signal, handler] of proc.handlers)
+                process.off(signal, handler);
+            if (proc.child.exitCode === null && !proc.child.signalCode)
+                proc.child.kill('SIGTERM');
+        }
     }
-    if (child) {
+    const { sent, skipped, failed } = disp.stats();
+    if (proc) {
         if (process.exitCode === 127)
             console.error('子命令不存在或返回了 127，请检查命令路径。');
         if (failed)

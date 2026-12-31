@@ -25,20 +25,19 @@ const icons: Record<string, string> = {
   info: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 16v-4M12 8h.01',
   play: 'M6 4l13 8-13 8Z', pause: 'M6 5h3v14H6ZM15 5h3v14h-3Z', left: 'M15 6l-6 6 6 6', right: 'M9 6l6 6-6 6',
 }
+const PREFS_KEY = 'vibemap.prefs.v1'
+const panKeys: Record<string, [number, number]> = { w: [0, 36], a: [36, 0], s: [0, -36], d: [-36, 0] }
 
 function icon(el: HTMLElement, name: string) {
   el.innerHTML = '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7" fill="' +
-    (['pause'].includes(name) ? 'currentColor' : 'none') + '"><path d="' + icons[name] + '"/></svg>'
+    (name === 'pause' ? 'currentColor' : 'none') + '"><path d="' + icons[name] + '"/></svg>'
 }
-document.querySelectorAll<HTMLElement>('[data-icon]').forEach(el => icon(el, el.dataset.icon!))
 
-let repo = '', history: CommitFrame[] = [], snapshot: RepoSnapshot | undefined
-let data: CityModel | undefined, selected: string | null = null, rev = 'live'
-let timer: any, tour = false, holdingZ = false
-let demoTimers: any[] = []
-const bookmarks = new Map<string, any>()
-const PREFS_KEY = 'vibemap.prefs.v1'
-const bookmarkKey = () => (repo ? 'vibemap.bookmarks.v1:' + repo : '')
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(binary)
+}
 
 function loadPrefs() {
   try {
@@ -48,6 +47,7 @@ function loadPrefs() {
     for (const id of ['types', 'manifestEntries', 'names', 'ambient']) if (typeof saved[id] === 'boolean' && $(id)) $(id).checked = saved[id]
   } catch { /* 忽略不可用的本地存储 */ }
 }
+
 function savePrefs() {
   try {
     localStorage.setItem(PREFS_KEY, JSON.stringify({
@@ -56,179 +56,168 @@ function savePrefs() {
     }))
   } catch { /* 忽略隐私模式限制 */ }
 }
-function loadBookmarks() {
-  bookmarks.clear()
-  try {
-    const saved = JSON.parse(localStorage.getItem(bookmarkKey()) || 'null')
-    if (saved && typeof saved === 'object') for (const [k, v] of Object.entries(saved)) bookmarks.set(k, v)
-  } catch { /* 忽略损坏书签 */ }
-}
-function saveBookmarks() {
-  try { if (bookmarkKey()) localStorage.setItem(bookmarkKey(), JSON.stringify(Object.fromEntries(bookmarks))) } catch {}
-}
-
-const timeline = $<HTMLInputElement>('timeline')
-const search = $<HTMLInputElement>('search')
-const results = $('results')
-const canvas = document.querySelector('canvas')!
-
-function note(message: string, duration = 2500) {
-  clearTimeout(timer)
-  $('notice').textContent = message
-  $('notice').hidden = !message
-  if (duration) timer = setTimeout(() => { $('notice').hidden = true }, duration)
-}
-
-const map = city(canvas, {
-  name: () => repo,
-  backend: (name: string) => { $('backend').textContent = name },
-  select: manualSelect,
-  file: openFile,
-  zoom: (k: number) => { $('zoom').textContent = k + '%' },
-  tip: (f: any, x: number, y: number) => {
-    const tip = $('tip')
-    tip.hidden = !f || holdingZ || $('loupe').checked
-    if (tip.hidden) return
-    tip.textContent = f.path + '\n' + f.language + ' · ' + f.loc + ' 行 · 复杂度 ' + f.complexity
-    tip.style.left = Math.min(x + 15, innerWidth - tip.offsetWidth - 10) + 'px'
-    tip.style.top = Math.min(y + 16, innerHeight - tip.offsetHeight - 10) + 'px'
-  },
-})
-
-function openFile(path: string, diff = false, line = 0) {
-  pause()
-  if (tour || $('track').classList.contains('active')) manual()
-  readFile(path, diff, line, rev)
-}
-function cards() {
-  if (!data) return
-  $('score').hidden = !data.buildings.length
-  inspect({ data, selected, select: manualSelect, openFile, repo })
-  $('cut').disabled = !selected
-  $('height').textContent = selected ? $('cut').value + '%' : '请先选楼'
-}
-function manualSelect(id: string | null, fly = false) {
-  manual()
-  select(id, fly)
-}
-function select(id: string | null, fly = false) {
-  if (!data) return
-  selected = id
-  $('cut').value = 100; map.configure({ cut: 1 }); map.choose(id)
-  if (fly && id) map.focus(id)
-  cards()
-}
-function rebuild() {
-  if (!snapshot) return
-  const i = history.findIndex(h => h.rev === rev)
-  data = model({ ...snapshot, name: repo }, i < 0 ? history : history.slice(0, i + 1), $('types').checked,
-    { manifestEntries: $('manifestEntries').checked })
-  if (!data.buildings.some(b => b.id === selected)) selected = null
-  map.set(data, selected); cards()
-  $('stats').textContent = data.buildings.length + ' 个模块 · ' + snapshot.files.length + ' 个文件 · ' +
-    data.edgeCount + ' 条文件依赖 · ' + history.reduce((n, h) => n + (h.count || 1), 0) +
-    ' 次提交 · ' + history.length + ' 帧 · 跳过 ' + (snapshot.skipped ?? 0) + ' 项'
-  if (!data.buildings.length) note('当前版本没有可分析的源文件', 0)
-  if (document.activeElement === search) matches()
-}
-
-async function get(path: string) {
-  const r = await fetch('/api/' + path, { headers: { 'X-VibeMap': 'local' } })
-  const body = await r.json()
-  if (!r.ok) throw Error(body.error || '无法读取仓库')
-  return body
-}
-
-const { pause, goLive, stepHistory, isLive, receive, disconnect, refresh } = createTimeline({
-  $, get, icon, note, map, manual: () => manual(), activity: msg => activity(msg),
-  onChange(id) {
-    director.track(id)
-  },
-  onTimelineState(state) {
-    map.timelineState?.(state)
-  },
-  applyFrame(frame, target, h) {
-    if (h) {
-      const changedRepo = h.name !== repo
-      history = h.history; repo = h.name; document.title = repo + ' · VibeMap'
-      $('repo').textContent = h.label || repo
-      $('repo').title = h.label || repo
-      if (changedRepo) loadBookmarks()
-    }
-    rev = target; snapshot = frame
-    rebuild()
-  },
-})
 
 function setSwitch(id: string, on: boolean) {
   $(id).classList.toggle('active', on)
   $(id).setAttribute('aria-checked', String(on))
 }
 
-const director = createDirector({
-  map, live: () => isLive() && !document.querySelector('dialog[open]'),
-  focus(id) {
-    if (!data?.buildings.some(b => b.id === id)) return false
-    select(id, true)
-  },
-  state({ follow, tour: active }) {
-    tour = active
-    setSwitch('tour', active)
-    setSwitch('track', follow === 'on')
-    $('track').classList.toggle('paused', follow === 'paused')
-    $('track').title = follow === 'paused' ? '跟随已暂停，按 F 恢复' : follow === 'on' ? '停止跟随 AI (F)' : '跟随 AI (F)'
-    $('follow').checked = follow === 'on'
-    $('follow').indeterminate = follow === 'paused'
-  },
-})
+function menu(id?: string) {
+  document.querySelectorAll<HTMLElement>('[data-menu]').forEach(el => {
+    const section = $(el.dataset.menu!)
+    section.hidden = section.id !== id || !section.hidden
+    el.classList.toggle('active', !section.hidden)
+  })
+}
 
-function manual() { director.manual() }
-function activity(msg: ActivityEvent) {
+async function fetchApi(path: string) {
+  const r = await fetch('/api/' + path, { headers: { 'X-VibeMap': 'local' } })
+  const body = await r.json()
+  if (!r.ok) throw Error(body.error || '无法读取仓库')
+  return body
+}
+
+function currentTheme(): ThemeMode {
+  const mode = $('theme').value
+  return mode === 'dark' || (mode === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light'
+}
+
+interface AppCtx {
+  repo: string; history: CommitFrame[]; snapshot?: RepoSnapshot; data?: CityModel
+  selected: string | null; rev: string; timer: any; tour: boolean; holdingZ: boolean
+  demoTimers: any[]; bookmarks: Map<string, any>
+  timeline: HTMLInputElement; search: HTMLInputElement; results: HTMLElement; canvas: HTMLCanvasElement
+  map: any; director: any; tl: any
+}
+
+function note(app: AppCtx, message: string, duration = 2500) {
+  clearTimeout(app.timer)
+  $('notice').textContent = message
+  $('notice').hidden = !message
+  if (duration) app.timer = setTimeout(() => { $('notice').hidden = true }, duration)
+}
+
+function loadBookmarks(app: AppCtx) {
+  app.bookmarks.clear()
+  try {
+    const saved = JSON.parse(localStorage.getItem(app.repo ? 'vibemap.bookmarks.v1:' + app.repo : '') || 'null')
+    if (saved && typeof saved === 'object') for (const [k, v] of Object.entries(saved)) app.bookmarks.set(k, v)
+  } catch { /* 忽略损坏书签 */ }
+}
+
+function saveBookmarks(app: AppCtx) {
+  try { if (app.repo) localStorage.setItem('vibemap.bookmarks.v1:' + app.repo, JSON.stringify(Object.fromEntries(app.bookmarks))) } catch {}
+}
+
+function openFile(app: AppCtx, path: string, diff = false, line = 0) {
+  app.tl.pause()
+  if (app.tour || $('track').classList.contains('active')) app.director.manual()
+  readFile(path, diff, line, app.rev)
+}
+
+function renderCards(app: AppCtx) {
+  if (!app.data) return
+  $('score').hidden = !app.data.buildings.length
+  inspect({ data: app.data, selected: app.selected, select: (id, fly) => manualSelect(app, id, fly), openFile: (p, d, l) => openFile(app, p, d, l), repo: app.repo })
+  $('cut').disabled = !app.selected
+  $('height').textContent = app.selected ? $('cut').value + '%' : '请先选楼'
+}
+
+function selectBuilding(app: AppCtx, id: string | null, fly = false) {
+  if (!app.data) return
+  app.selected = id
+  $('cut').value = 100; app.map.configure({ cut: 1 }); app.map.choose(id)
+  if (fly && id) app.map.focus(id)
+  renderCards(app)
+}
+
+function manualSelect(app: AppCtx, id: string | null, fly = false) {
+  app.director.manual()
+  selectBuilding(app, id, fly)
+}
+
+function renderSearchMatches(app: AppCtx) {
+  const q = app.search.value.toLowerCase().trim()
+  app.results.replaceChildren(); app.results.hidden = !app.data
+  if (!app.data || !app.snapshot) return
+  const add = (text: string, fn: () => void) => {
+    const button = document.createElement('button')
+    button.textContent = text
+    button.onclick = () => { app.director.manual(); app.results.hidden = true; app.search.blur(); menu(); fn() }
+    app.results.append(button)
+  }
+  for (const b of app.data.buildings.filter(b => b.id.toLowerCase().includes(q)).slice(0, 30)) {
+    add((b.id === '.' ? app.repo : b.id) + '  ·  ' + b.files.length + 'F', () => selectBuilding(app, b.id, true))
+  }
+  if (q) for (const f of app.snapshot.files.filter(f => f.path.toLowerCase().includes(q)).slice(0, 60)) {
+    add(f.path, () => { selectBuilding(app, app.data!.byPath.get(f.path) || null, true); openFile(app, f.path) })
+  }
+  if (!app.results.childNodes.length) app.results.textContent = '没有匹配的模块或文件'
+}
+
+function rebuildModel(app: AppCtx) {
+  if (!app.snapshot) return
+  const i = app.history.findIndex(h => h.rev === app.rev)
+  app.data = model({ ...app.snapshot, name: app.repo }, i < 0 ? app.history : app.history.slice(0, i + 1), $('types').checked,
+    { manifestEntries: $('manifestEntries').checked })
+  if (!app.data.buildings.some(b => b.id === app.selected)) app.selected = null
+  app.map.set(app.data, app.selected); renderCards(app)
+  $('stats').textContent = app.data.buildings.length + ' 个模块 · ' + app.snapshot.files.length + ' 个文件 · ' +
+    app.data.edgeCount + ' 条文件依赖 · ' + app.history.reduce((n, h) => n + (h.count || 1), 0) +
+    ' 次提交 · ' + app.history.length + ' 帧 · 跳过 ' + (app.snapshot.skipped ?? 0) + ' 项'
+  if (!app.data.buildings.length) note(app, '当前版本没有可分析的源文件', 0)
+  if (document.activeElement === app.search) renderSearchMatches(app)
+}
+
+function handleActivity(app: AppCtx, msg: ActivityEvent) {
   const kind = msg.kind || msg.action
   const name = ({ read: '读取', search: '搜索', write: '写入', command: '命令', agent: '代理', edit: '编辑' } as Record<string, string>)[kind] || '活动'
-  const id = map.event({ ...msg, kind, action: name })
-  director.track(id)
-  note(name + ' · ' + msg.path, 1800)
+  const id = app.map.event({ ...msg, kind, action: name })
+  app.director.track(id)
+  note(app, name + ' · ' + msg.path, 1800)
 }
-function follow() {
-  if (!isLive()) {
-    // 若当前在历史帧或正在播放进度条，点击「跟随 AI」时立刻停止进度条、切回实时工作区并开启跟随。
-    goLive()
-    director.enableFollow()
-    note('已切回实时并开启跟随 AI')
+
+function toggleFollow(app: AppCtx) {
+  if (!app.tl.isLive()) {
+    app.tl.goLive()
+    app.director.enableFollow()
+    note(app, '已切回实时并开启跟随 AI')
     return
   }
-  director.toggleFollow()
+  app.director.toggleFollow()
 }
-function loupe(on: boolean) {
-  holdingZ = on
+
+function setLoupe(app: AppCtx, on: boolean) {
+  app.holdingZ = on
   $('tip').hidden = true
-  map.configure({ loupe: on || $('loupe').checked, zMode: on })
+  app.map.configure({ loupe: on || $('loupe').checked, zMode: on })
 }
 
-$('tour').onclick = () => { menu(); pause(); director.toggleTour() }
-canvas.addEventListener('pointerdown', manual)
-canvas.addEventListener('wheel', manual, { passive: true })
-$('home').onclick = () => { menu(); manualSelect(null); map.home() }
-$('zoom').onclick = () => $('home').click()
-$('zoom').oncontextmenu = e => { e.preventDefault(); menu('tools') }
-$('plus').onclick = () => { manual(); map.zoom(1.25) }
-$('minus').onclick = () => { manual(); map.zoom(.8) }
-$('rotate').onclick = () => { manual(); map.rotate(Math.PI / 4) }
-$('about').onclick = () => {
-  menu()
-  openGuide({ data, theme: currentTheme(), repo, statsText: $('stats')?.textContent || '' })
+function applyTheme(app: AppCtx, persist = true) {
+  const dark = currentTheme() === 'dark'
+  document.body.classList.toggle('dark', dark)
+  app.map.configure({ theme: dark ? 'dark' : 'light' })
+  const btn = $('themeToggle')
+  if (btn) {
+    icon(btn, dark ? 'sun' : 'moon')
+    btn.setAttribute('aria-pressed', String(dark))
+    btn.title = dark ? '切换为浅色 · Archival Rag (D)' : '切换为深色 · Deep Cyanotype (D)'
+  }
+  if (persist) savePrefs()
 }
 
-function stopDemoVfx() {
-  for (const t of demoTimers) clearTimeout(t)
-  demoTimers = []
+function toggleTheme(app: AppCtx) {
+  $('theme').value = currentTheme() === 'dark' ? 'light' : 'dark'
+  applyTheme(app, true)
+  note(app, currentTheme() === 'dark' ? '已切换至深色蓝图 · Deep Cyanotype' : '已切换至浅色纸纹 · Archival Rag', 1600)
 }
-$('demoVfx').onclick = () => {
+
+function runDemoVfx(app: AppCtx) {
   menu()
-  stopDemoVfx()
-  if (!data?.buildings?.length) return note('请先加载代码地图')
-  const picks = data.buildings.slice().sort((a, b) => b.loc - a.loc).slice(0, 5)
+  for (const t of app.demoTimers) clearTimeout(t)
+  app.demoTimers = []
+  if (!app.data?.buildings?.length) return note(app, '请先加载代码地图')
+  const picks = app.data.buildings.slice().sort((a, b) => b.loc - a.loc).slice(0, 5)
   const pathOf = (b: any) => b?.files?.[0]?.path || b?.id
   const script: Array<{ delay: number; kind: any; agent: string; path: string }> = [
     { delay: 0, kind: 'search', agent: 'agent-a', path: pathOf(picks[0]) },
@@ -240,202 +229,40 @@ $('demoVfx').onclick = () => {
     { delay: 3350, kind: 'agent', agent: 'agent-b', path: pathOf(picks[0]) },
   ]
   for (const step of script) {
-    demoTimers.push(setTimeout(() => {
-      if (!isLive()) return
-      activity({ action: step.kind, kind: step.kind, agent: step.agent, path: step.path })
+    app.demoTimers.push(setTimeout(() => {
+      if (app.tl.isLive()) handleActivity(app, { action: step.kind, kind: step.kind, agent: step.agent, path: step.path })
     }, step.delay))
   }
 }
 
-$('links').onchange = (e: any) => { map.configure({ links: e.target.value }); savePrefs() }
-$('names').onchange = (e: any) => { map.configure({ names: e.target.checked }); savePrefs() }
-$('ambient').onchange = (e: any) => { map.configure({ ambient: e.target.checked }); savePrefs() }
-$('loupe').onchange = () => loupe(holdingZ)
-
-function currentTheme(): ThemeMode {
-  const mode = $('theme').value
-  return mode === 'dark' || (mode === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light'
-}
-function applyTheme(persist = true) {
-  const dark = currentTheme() === 'dark'
-  document.body.classList.toggle('dark', dark)
-  map.configure({ theme: dark ? 'dark' : 'light' })
-  const btn = $('themeToggle')
-  if (btn) {
-    icon(btn, dark ? 'sun' : 'moon')
-    btn.setAttribute('aria-pressed', String(dark))
-    btn.title = dark ? '切换为浅色 · Archival Rag (D)' : '切换为深色 · Deep Cyanotype (D)'
-  }
-  if (persist) savePrefs()
-}
-function toggleTheme() {
-  $('theme').value = currentTheme() === 'dark' ? 'light' : 'dark'
-  applyTheme(true)
-  note(currentTheme() === 'dark' ? '已切换至深色蓝图 · Deep Cyanotype' : '已切换至浅色纸纹 · Archival Rag', 1600)
-}
-$('theme').onchange = () => applyTheme(true)
-$('themeToggle').onclick = () => { menu(); toggleTheme() }
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if ($('theme').value === 'auto') applyTheme(false) })
-$('renderer').onchange = (e: any) => { map.configure({ renderer: e.target.value }); savePrefs() }
-$('track').onclick = follow
-$('follow').onchange = follow
-$('types').onchange = () => { savePrefs(); rebuild() }
-$('manifestEntries').onchange = () => { savePrefs(); rebuild() }
-loadPrefs()
-map.configure({ links: $('links').value, names: $('names').checked, ambient: $('ambient').checked, renderer: $('renderer').value })
-applyTheme(false)
-
-$('cut').oninput = (e: any) => {
-  $('height').textContent = e.target.value + '%'; map.configure({ cut: e.target.value / 100 })
-}
-
-function menu(id?: string) {
-  document.querySelectorAll<HTMLElement>('[data-menu]').forEach(el => {
-    const section = $(el.dataset.menu!)
-    section.hidden = section.id !== id || !section.hidden
-    el.classList.toggle('active', !section.hidden)
-  })
-}
-document.querySelectorAll<HTMLElement>('[data-menu]:not(#zoom)').forEach(el => { el.onclick = () => menu(el.dataset.menu) })
-document.addEventListener('pointerdown', e => {
-  const target = e.target as HTMLElement
-  if (!target.closest('.menu,[data-menu]')) menu()
-  if (!target.closest('#searchbox')) results.hidden = true
-})
-
-function matches() {
-  const q = search.value.toLowerCase().trim()
-  results.replaceChildren(); results.hidden = !data
-  if (!data || !snapshot) return
-  function add(text: string, fn: () => void) {
-    const button = document.createElement('button')
-    button.textContent = text
-    button.onclick = () => { manual(); results.hidden = true; search.blur(); menu(); fn() }
-    results.append(button)
-  }
-  for (const b of data.buildings.filter(b => b.id.toLowerCase().includes(q)).slice(0, 30))
-    add((b.id === '.' ? repo : b.id) + '  ·  ' + b.files.length + 'F', () => select(b.id, true))
-  if (q) for (const f of snapshot.files.filter(f => f.path.toLowerCase().includes(q)).slice(0, 60)) {
-    add(f.path, () => { select(data!.byPath.get(f.path) || null, true); openFile(f.path) })
-  }
-  if (!results.childNodes.length) results.textContent = '没有匹配的模块或文件'
-}
-search.onfocus = search.oninput = matches
-search.onkeydown = e => {
-  if (e.key === 'Enter') (results.querySelector('button') as HTMLButtonElement | null)?.click()
-  if (e.key === 'ArrowDown') { e.preventDefault(); (results.querySelector('button') as HTMLButtonElement | null)?.focus() }
-}
-results.onkeydown = e => {
-  const target = e.target as HTMLElement
-  if (e.key === 'ArrowDown') (target.nextElementSibling as HTMLElement)?.focus()
-  if (e.key === 'ArrowUp') ((target.previousElementSibling as HTMLElement) || search).focus()
-}
-
-const panKeys: Record<string, [number, number]> = { w: [0, 36], a: [36, 0], s: [0, -36], d: [-36, 0] }
-document.addEventListener('keydown', e => {
-  if (e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]')) return
-  const key = e.key.toLowerCase()
-  const target = e.target as HTMLElement
-  if ((e.metaKey || e.ctrlKey) && key === 'k') {
-    e.preventDefault()
-    if ($('tools').hidden) menu('tools')
-    search.focus(); search.select(); matches(); return
-  }
-  if (key === 'escape') {
-    if (!results.hidden || document.querySelector('.menu:not([hidden])')) { results.hidden = true; menu(); search.blur() }
-    else if (holdingZ) loupe(false)
-    else if (tour) manual()
-    else manualSelect(null)
-    return
-  }
-  if (e.ctrlKey || e.metaKey || e.altKey || (target !== timeline && target.closest('input,select,textarea,[contenteditable],#results'))) return
-  if (key === 'arrowleft' || key === 'arrowright') {
-    e.preventDefault(); stepHistory(key === 'arrowleft' ? -1 : 1); return
-  }
-  if (key === ' ') {
-    if (target.closest('button') && target.matches(':focus-visible')) return
-    e.preventDefault()
-    if (!e.repeat) map.configure({ space: true })
-    return
-  }
-  if (key === 'enter' && holdingZ) {
-    e.preventDefault(); manual(); loupe(false); map.zoomHere(); return
-  }
-  if (key in panKeys) { e.preventDefault(); manual(); map.pan(...panKeys[key]); return }
-  if (key === '+' || key === '=') return $('plus').click()
-  if (key === '-') return $('minus').click()
-  if (e.repeat) return
-  const slot = /^Digit[1-4]$/.test(e.code) ? e.code.at(-1)! : key
-  if (/^[1-4]$/.test(slot) && data?.buildings.length) {
-    e.preventDefault()
-    if (e.shiftKey) {
-      bookmarks.set(slot, map.pose())
-      saveBookmarks()
-      note('已保存视角 ' + slot)
-    } else if (bookmarks.has(slot)) {
-      manual(); map.goTo(bookmarks.get(slot)); note('视角 ' + slot)
-    } else note('视角 ' + slot + ' 为空，按 Shift + ' + slot + ' 保存')
-    return
-  }
-  if (key === 'f') follow()
-  if (key === 't') $('tour').click()
-  if (key === 'r' && e.shiftKey) $('rotate').click()
-  else if (key === '0' || key === 'r') $('home').click()
-  if (key === 'z') loupe(true)
-  if (key === 'l') $('loupe').click()
-  if (key === 'd') toggleTheme()
-  if (key === 'e') $('export').click()
-  if (e.key === '?') { e.preventDefault(); $('about').click() }
-})
-document.addEventListener('keyup', e => {
-  if (e.key === ' ') map.configure({ space: false })
-  if (e.key.toLowerCase() === 'z' && holdingZ) loupe(false)
-})
-window.addEventListener('blur', () => {
-  map.configure({ space: false })
-  if (holdingZ) loupe(false)
-})
-
-function download(blob: Blob, ext: string, filename?: string) {
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob); a.download = filename || repo + '-' + rev.slice(0, 7) + '.' + ext
-  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 30000)
-}
-
-function plateOptions(): PlateExportOptions {
+function buildPlateOptions(app: AppCtx): PlateExportOptions {
   const theme = currentTheme()
   const counts = new Map<string, number>()
-  for (const b of data?.buildings || []) counts.set(b.language, (counts.get(b.language) || 0) + 1)
+  for (const b of app.data?.buildings || []) counts.set(b.language, (counts.get(b.language) || 0) + 1)
   const legend = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6)
     .map(([language, count]) => ({ language, count, color: styleColor(language, theme) }))
   return {
-    repo, rev, theme, score: data?.score, legend,
-    stats: { buildings: data?.buildings.length || 0, files: snapshot?.files?.length || 0, cycles: data?.cycles || 0 },
+    repo: app.repo, rev: app.rev, theme, score: app.data?.score, legend,
+    stats: { buildings: app.data?.buildings.length || 0, files: app.snapshot?.files?.length || 0, cycles: app.data?.cycles || 0 },
   }
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = ''
-  const chunk = 0x8000
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
-  }
-  return btoa(binary)
+function downloadBlob(app: AppCtx, blob: Blob, ext: string, filename?: string) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob); a.download = filename || app.repo + '-' + app.rev.slice(0, 7) + '.' + ext
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 30000)
 }
 
-$('export').oncontextmenu = e => { e.preventDefault(); menu('save') }
-// 默认优先通过本地服务直接将独立 A1 SVG 与 PDF 落盘到磁盘（对应原版 export_a1_plates），
-// 若服务端不可用则自动降级为浏览器下载 A1 ZIP。
-$('export').onclick = async () => {
+async function handleExportPlates(app: AppCtx) {
   menu()
-  if (!data?.buildings.length) return note('请先加载代码地图')
+  if (!app.data?.buildings.length) return note(app, '请先加载代码地图')
   const button = $<HTMLButtonElement>('export')
   button.disabled = true
-  const prefix = (repo + '-' + rev.slice(0, 7)).replace(/[^\w.-]+/g, '_')
-  note('正在生成独立 A1 图纸（SVG + PDF）…', 0)
+  const prefix = (app.repo + '-' + app.rev.slice(0, 7)).replace(/[^\w.-]+/g, '_')
+  note(app, '正在生成独立 A1 图纸（SVG + PDF）…', 0)
   try {
-    const opts = plateOptions()
-    const { svgText, pdfBytes } = await buildPlateFiles(map.vector(), opts)
+    const opts = buildPlateOptions(app)
+    const { svgText, pdfBytes } = await buildPlateFiles(app.map.vector(), opts)
     const resp = await fetch('/api/export-plates', {
       method: 'POST',
       headers: { 'X-VibeMap': 'local', 'Content-Type': 'application/json' },
@@ -443,39 +270,200 @@ $('export').onclick = async () => {
     })
     if (resp.ok) {
       const saved = await resp.json()
-      note('已导出双文件至 ' + saved.dir + '（SVG + PDF）', 4200)
+      note(app, '已导出双文件至 ' + saved.dir + '（SVG + PDF）', 4200)
     } else {
-      const blob = await exportPlate(map.vector(), opts)
-      download(blob, 'zip', prefix + '-A1.zip')
-      note('已生成 A1 图纸包 · SVG + PDF')
+      downloadBlob(app, await exportPlate(app.map.vector(), opts), 'zip', prefix + '-A1.zip')
+      note(app, '已生成 A1 图纸包 · SVG + PDF')
     }
   } catch (error: any) {
-    note('导出失败 · ' + error.message)
+    note(app, '导出失败 · ' + error.message)
   } finally {
     button.disabled = false
   }
 }
 
-const vector = () => new Blob([map.vector()], { type: 'image/svg+xml;charset=utf-8' })
-$('svg').onclick = () => { menu(); download(vector(), 'svg') }
-$('png').onclick = () => { menu(); canvas.toBlob(b => { if (b) download(b, 'png') }) }
-if ($('zip')) $('zip').onclick = async () => {
-  menu()
-  if (!data?.buildings.length) return note('请先加载代码地图')
-  const blob = await exportPlate(map.vector(), plateOptions())
-  download(blob, 'zip', repo + '-' + rev.slice(0, 7) + '-A1.zip')
-  note('已下载 A1 图纸包 · ZIP')
-}
-$('pdf').onclick = async () => {
-  menu()
-  const img = new Image()
-  img.src = URL.createObjectURL(vector())
-  try { await img.decode(); $('print').replaceChildren(img); window.print() }
-  catch { note('打印预览加载失败，请先导出 SVG') }
-  finally { URL.revokeObjectURL(img.src) }
+function handleBookmarkKey(app: AppCtx, e: KeyboardEvent, slot: string) {
+  e.preventDefault()
+  if (e.shiftKey) { app.bookmarks.set(slot, app.map.pose()); saveBookmarks(app); note(app, '已保存视角 ' + slot) }
+  else if (app.bookmarks.has(slot)) { app.director.manual(); app.map.goTo(app.bookmarks.get(slot)); note(app, '视角 ' + slot) }
+  else note(app, '视角 ' + slot + ' 为空，按 Shift + ' + slot + ' 保存')
 }
 
-const events = new EventSource('/api/events')
-events.onerror = disconnect
-events.onmessage = e => receive(JSON.parse(e.data))
-refresh()
+function handleEscapeKey(app: AppCtx) {
+  if (!app.results.hidden || document.querySelector('.menu:not([hidden])')) {
+    app.results.hidden = true; menu(); app.search.blur()
+  } else if (app.holdingZ) setLoupe(app, false)
+  else if (app.tour) app.director.manual()
+  else manualSelect(app, null)
+}
+
+function handleSingleShotKey(app: AppCtx, e: KeyboardEvent, key: string) {
+  const slot = /^Digit[1-4]$/.test(e.code) ? e.code.at(-1)! : key
+  if (/^[1-4]$/.test(slot) && app.data?.buildings.length) return handleBookmarkKey(app, e, slot)
+  if (key === 'r' && e.shiftKey) return $('rotate').click()
+  if (e.key === '?') { e.preventDefault(); return $('about').click() }
+  const actions: Record<string, () => void> = {
+    f: () => toggleFollow(app),
+    t: () => $('tour').click(),
+    '0': () => $('home').click(),
+    r: () => $('home').click(),
+    z: () => setLoupe(app, true),
+    l: () => $('loupe').click(),
+    d: () => toggleTheme(app),
+    e: () => $('export').click(),
+  }
+  actions[key]?.()
+}
+
+function handleGlobalKeydown(app: AppCtx, e: KeyboardEvent) {
+  if (e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]')) return
+  const key = e.key.toLowerCase(), target = e.target as HTMLElement
+  if ((e.metaKey || e.ctrlKey) && key === 'k') {
+    e.preventDefault(); if ($('tools').hidden) menu('tools')
+    app.search.focus(); app.search.select(); renderSearchMatches(app); return
+  }
+  if (key === 'escape') return handleEscapeKey(app)
+  if (e.ctrlKey || e.metaKey || e.altKey || (target !== app.timeline && target.closest('input,select,textarea,[contenteditable],#results'))) return
+  if (key === 'arrowleft' || key === 'arrowright') { e.preventDefault(); app.tl.stepHistory(key === 'arrowleft' ? -1 : 1); return }
+  if (key === ' ') {
+    if (target.closest('button') && target.matches(':focus-visible')) return
+    e.preventDefault(); if (!e.repeat) app.map.configure({ space: true }); return
+  }
+  if (key === 'enter' && app.holdingZ) { e.preventDefault(); app.director.manual(); setLoupe(app, false); app.map.zoomHere(); return }
+  if (key in panKeys) { e.preventDefault(); app.director.manual(); app.map.pan(...panKeys[key]); return }
+  if (key === '+' || key === '=') return $('plus').click()
+  if (key === '-') return $('minus').click()
+  if (!e.repeat) handleSingleShotKey(app, e, key)
+}
+
+function wireToolbarAndMenus(app: AppCtx) {
+  $('tour').onclick = () => { menu(); app.tl.pause(); app.director.toggleTour() }
+  app.canvas.addEventListener('pointerdown', () => app.director.manual())
+  app.canvas.addEventListener('wheel', () => app.director.manual(), { passive: true })
+  $('home').onclick = () => { menu(); manualSelect(app, null); app.map.home() }
+  $('zoom').onclick = () => $('home').click()
+  $('zoom').oncontextmenu = e => { e.preventDefault(); menu('tools') }
+  $('plus').onclick = () => { app.director.manual(); app.map.zoom(1.25) }
+  $('minus').onclick = () => { app.director.manual(); app.map.zoom(.8) }
+  $('rotate').onclick = () => { app.director.manual(); app.map.rotate(Math.PI / 4) }
+  $('about').onclick = () => { menu(); openGuide({ data: app.data, theme: currentTheme(), repo: app.repo, statsText: $('stats')?.textContent || '' }) }
+  $('demoVfx').onclick = () => runDemoVfx(app)
+  $('links').onchange = (e: any) => { app.map.configure({ links: e.target.value }); savePrefs() }
+  $('names').onchange = (e: any) => { app.map.configure({ names: e.target.checked }); savePrefs() }
+  $('ambient').onchange = (e: any) => { app.map.configure({ ambient: e.target.checked }); savePrefs() }
+  $('loupe').onchange = () => setLoupe(app, app.holdingZ)
+  $('theme').onchange = () => applyTheme(app, true)
+  $('themeToggle').onclick = () => { menu(); toggleTheme(app) }
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if ($('theme').value === 'auto') applyTheme(app, false) })
+  $('renderer').onchange = (e: any) => { app.map.configure({ renderer: e.target.value }); savePrefs() }
+  $('track').onclick = () => toggleFollow(app)
+  $('follow').onchange = () => toggleFollow(app)
+  $('types').onchange = () => { savePrefs(); rebuildModel(app) }
+  $('manifestEntries').onchange = () => { savePrefs(); rebuildModel(app) }
+  $('cut').oninput = (e: any) => { $('height').textContent = e.target.value + '%'; app.map.configure({ cut: e.target.value / 100 }) }
+  document.querySelectorAll<HTMLElement>('[data-menu]:not(#zoom)').forEach(el => { el.onclick = () => menu(el.dataset.menu) })
+  document.addEventListener('pointerdown', e => {
+    const target = e.target as HTMLElement
+    if (!target.closest('.menu,[data-menu]')) menu()
+    if (!target.closest('#searchbox')) app.results.hidden = true
+  })
+}
+
+function wireSearchAndExports(app: AppCtx) {
+  app.search.onfocus = app.search.oninput = () => renderSearchMatches(app)
+  app.search.onkeydown = e => {
+    if (e.key === 'Enter') (app.results.querySelector('button') as HTMLButtonElement | null)?.click()
+    if (e.key === 'ArrowDown') { e.preventDefault(); (app.results.querySelector('button') as HTMLButtonElement | null)?.focus() }
+  }
+  app.results.onkeydown = e => {
+    const target = e.target as HTMLElement
+    if (e.key === 'ArrowDown') (target.nextElementSibling as HTMLElement)?.focus()
+    if (e.key === 'ArrowUp') ((target.previousElementSibling as HTMLElement) || app.search).focus()
+  }
+  document.addEventListener('keydown', e => handleGlobalKeydown(app, e))
+  document.addEventListener('keyup', e => {
+    if (e.key === ' ') app.map.configure({ space: false })
+    if (e.key.toLowerCase() === 'z' && app.holdingZ) setLoupe(app, false)
+  })
+  window.addEventListener('blur', () => { app.map.configure({ space: false }); if (app.holdingZ) setLoupe(app, false) })
+  $('export').oncontextmenu = e => { e.preventDefault(); menu('save') }
+  $('export').onclick = () => handleExportPlates(app)
+  const vector = () => new Blob([app.map.vector()], { type: 'image/svg+xml;charset=utf-8' })
+  $('svg').onclick = () => { menu(); downloadBlob(app, vector(), 'svg') }
+  $('png').onclick = () => { menu(); app.canvas.toBlob(b => { if (b) downloadBlob(app, b, 'png') }) }
+  if ($('zip')) $('zip').onclick = async () => {
+    menu(); if (!app.data?.buildings.length) return note(app, '请先加载代码地图')
+    downloadBlob(app, await exportPlate(app.map.vector(), buildPlateOptions(app)), 'zip', app.repo + '-' + app.rev.slice(0, 7) + '-A1.zip')
+    note(app, '已下载 A1 图纸包 · ZIP')
+  }
+  $('pdf').onclick = async () => {
+    menu()
+    const img = new Image()
+    img.src = URL.createObjectURL(vector())
+    try { await img.decode(); $('print').replaceChildren(img); window.print() }
+    catch { note(app, '打印预览加载失败，请先导出 SVG') }
+    finally { URL.revokeObjectURL(img.src) }
+  }
+}
+
+function bootstrap() {
+  document.querySelectorAll<HTMLElement>('[data-icon]').forEach(el => icon(el, el.dataset.icon!))
+  const app: AppCtx = {
+    repo: '', history: [], selected: null, rev: 'live', timer: null, tour: false, holdingZ: false,
+    demoTimers: [], bookmarks: new Map(),
+    timeline: $<HTMLInputElement>('timeline'), search: $<HTMLInputElement>('search'),
+    results: $('results'), canvas: document.querySelector('canvas')!,
+    map: null, director: null, tl: null,
+  }
+  app.map = city(app.canvas, {
+    name: () => app.repo,
+    backend: (name: string) => { $('backend').textContent = name },
+    select: (id: string | null, fly?: boolean) => manualSelect(app, id, fly),
+    file: (p: string, d?: boolean, l?: number) => openFile(app, p, d, l),
+    zoom: (k: number) => { $('zoom').textContent = k + '%' },
+    tip: (f: any, x: number, y: number) => {
+      const tip = $('tip')
+      tip.hidden = !f || app.holdingZ || $('loupe').checked
+      if (tip.hidden) return
+      tip.textContent = f.path + '\n' + f.language + ' · ' + f.loc + ' 行 · 复杂度 ' + f.complexity
+      tip.style.left = Math.min(x + 15, innerWidth - tip.offsetWidth - 10) + 'px'
+      tip.style.top = Math.min(y + 16, innerHeight - tip.offsetHeight - 10) + 'px'
+    },
+  })
+  app.tl = createTimeline({
+    $, get: fetchApi, icon, note: (m, d) => note(app, m, d), map: app.map, manual: () => app.director.manual(),
+    activity: msg => handleActivity(app, msg),
+    onChange: id => app.director.track(id),
+    onTimelineState: state => app.map.timelineState?.(state),
+    applyFrame(frame, target, h) {
+      if (h) {
+        const changedRepo = h.name !== app.repo
+        app.history = h.history; app.repo = h.name; document.title = app.repo + ' · VibeMap'
+        $('repo').textContent = h.label || app.repo; $('repo').title = h.label || app.repo
+        if (changedRepo) loadBookmarks(app)
+      }
+      app.rev = target; app.snapshot = frame; rebuildModel(app)
+    },
+  })
+  app.director = createDirector({
+    map: app.map, live: () => app.tl.isLive() && !document.querySelector('dialog[open]'),
+    focus(id) { if (!app.data?.buildings.some(b => b.id === id)) return false; selectBuilding(app, id, true) },
+    state({ follow, tour: active }) {
+      app.tour = active; setSwitch('tour', active); setSwitch('track', follow === 'on')
+      $('track').classList.toggle('paused', follow === 'paused')
+      $('track').title = follow === 'paused' ? '跟随已暂停，按 F 恢复' : follow === 'on' ? '停止跟随 AI (F)' : '跟随 AI (F)'
+      $('follow').checked = follow === 'on'; $('follow').indeterminate = follow === 'paused'
+    },
+  })
+  wireToolbarAndMenus(app)
+  wireSearchAndExports(app)
+  loadPrefs()
+  app.map.configure({ links: $('links').value, names: $('names').checked, ambient: $('ambient').checked, renderer: $('renderer').value })
+  applyTheme(app, false)
+  const events = new EventSource('/api/events')
+  events.onerror = app.tl.disconnect
+  events.onmessage = e => app.tl.receive(JSON.parse(e.data))
+  app.tl.refresh()
+}
+
+bootstrap()

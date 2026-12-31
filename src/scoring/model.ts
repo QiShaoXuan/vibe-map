@@ -6,6 +6,8 @@ import { partition, type ClassifiedFile } from './modules.ts'
 
 const clamp = (x: number) => Math.min(100, Math.max(0, x))
 const ramp = (value: number, lo: number, hi: number) => clamp(100 * (value - lo) / (hi - lo)) / 100
+const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
+const unit = (x: number) => Math.min(1, Math.max(0, x))
 
 function score(ind: number, inf: number, ceiling = 100): ScoreSummary {
   const aai = Math.min(ceiling, clamp(ind ** 0.58 * inf ** 0.42))
@@ -13,12 +15,7 @@ function score(ind: number, inf: number, ceiling = 100): ScoreSummary {
   return { aai: Math.round(aai), ind: Math.round(ind), inf: Math.round(inf), grade }
 }
 
-// 非递归 Kosaraju 算法求强连通分量，避免超深依赖链导致调用栈溢出。
-function components(
-  nodes: Map<string, any>,
-  out: Map<string, Map<string, any> | Set<string>>,
-  incoming: Map<string, Set<string>>
-) {
+function components(nodes: Map<string, any>, out: Map<string, Map<string, any> | Set<string>>, incoming: Map<string, Set<string>>) {
   const visited = new Set<string>(), order: string[] = []
   for (const start of nodes.keys()) {
     if (visited.has(start)) continue
@@ -27,13 +24,8 @@ function components(
     while (stack.length) {
       const [id, it] = stack[stack.length - 1]
       const { done, value } = it.next()
-      if (done) {
-        order.push(id)
-        stack.pop()
-      } else if (!visited.has(value)) {
-        visited.add(value)
-        stack.push([value, out.get(value)!.keys()])
-      }
+      if (done) { order.push(id); stack.pop() }
+      else if (!visited.has(value)) { visited.add(value); stack.push([value, out.get(value)!.keys()]) }
     }
   }
   let cycles = 0
@@ -42,13 +34,10 @@ function components(
     const root = order.pop()!
     if (!visited.delete(root)) continue
     const group = [root]
-    for (let i = 0; i < group.length; i++) {
-      for (const id of incoming.get(group[i])!) if (visited.delete(id)) group.push(id)
-    }
+    for (let i = 0; i < group.length; i++) for (const id of incoming.get(group[i])!) if (visited.delete(id)) group.push(id)
     groups.push(group)
     if (group.length > 1) {
-      cycles++
-      group.sort()
+      cycles++; group.sort()
       if (group.some(id => nodes.get(id).district !== nodes.get(root).district)) crossDistrict.add(group)
       for (const id of group) nodes.get(id).cycle = group
     }
@@ -56,7 +45,12 @@ function components(
   return { cycles, crossDistrict, groups }
 }
 
-// 逆拓扑合并下游位集，精确统计每个模块沿引用方向的可达比例。
+function popcount32(word: number): number {
+  let x = word - ((word >>> 1) & 0x55555555)
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333)
+  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24
+}
+
 function reachability(nodes: Map<string, any>, groups: string[][], out: Map<string, Map<string, any>>): number {
   const index = new Map([...nodes.keys()].map((id, i) => [id, i]))
   const closures = new Map<string, Uint32Array>(), width = Math.ceil(nodes.size / 32)
@@ -72,11 +66,7 @@ function reachability(nodes: Map<string, any>, groups: string[][], out: Map<stri
       }
     }
     let count = -1
-    for (const word of bits) {
-      let x = word - ((word >>> 1) & 0x55555555)
-      x = (x & 0x33333333) + ((x >>> 2) & 0x33333333)
-      count += (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24
-    }
+    for (const word of bits) count += popcount32(word)
     for (const id of group) {
       closures.set(id, bits)
       nodes.get(id).reach = count / Math.max(1, nodes.size - 1)
@@ -97,39 +87,22 @@ function cochanges(history: Array<{ paths: string[] }>, nodes: Map<string, any>,
     sorted.forEach((from, i) => {
       if (!pairs.has(from)) pairs.set(from, new Map())
       const targets = pairs.get(from)!
-      for (let j = i + 1; j < sorted.length; j++) {
-        const to = sorted[j]
-        targets.set(to, (targets.get(to) || 0) + 1)
-      }
+      for (let j = i + 1; j < sorted.length; j++) targets.set(sorted[j], (targets.get(sorted[j]) || 0) + 1)
     })
   }
   const result: TemporalLink[] = []
-  for (const [from, targets] of pairs) {
-    for (const [to, weight] of targets) result.push({ from, to, weight })
-  }
+  for (const [from, targets] of pairs) for (const [to, weight] of targets) result.push({ from, to, weight })
   return result
 }
 
-const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
-const unit = (x: number) => Math.min(1, Math.max(0, x))
-
 function comparePaths(a: string, b: string): number {
   const n = Math.min(a.length, b.length)
-  for (let i = 0; i < n; i++) {
-    if (a.charCodeAt(i) !== b.charCodeAt(i)) return a.codePointAt(i)! - b.codePointAt(i)!
-  }
+  for (let i = 0; i < n; i++) if (a.charCodeAt(i) !== b.charCodeAt(i)) return a.codePointAt(i)! - b.codePointAt(i)!
   return a.length - b.length
 }
 
-function hiddenCoupling(
-  history: Array<{ paths: string[] }>,
-  byPath: Map<string, string>,
-  out: Map<string, Map<string, ModuleLink>>
-) {
-  const counts = new Map<string, Map<string, number>>()
-  const strongest = new Map<string, { from: string; to: string; similarity: number }>()
-  const hidden = new Map<string, { count: number; strength: number }>()
-  const changes = new Map<string, number>(), frames: string[][] = []
+function countCochangePairs(history: Array<{ paths: string[] }>) {
+  const counts = new Map<string, Map<string, number>>(), changes = new Map<string, number>(), frames: string[][] = []
   for (const { paths } of history) {
     const frame = [...new Set(paths)]
     if (frame.length > 40) continue
@@ -142,18 +115,21 @@ function hiddenCoupling(
       const a = files[i]
       if (!counts.has(a)) counts.set(a, new Map())
       const targets = counts.get(a)!
-      for (let j = i + 1; j < files.length; j++) {
-        const b = files[j]
-        targets.set(b, (targets.get(b) || 0) + 1)
-      }
+      for (let j = i + 1; j < files.length; j++) targets.set(files[j], (targets.get(files[j]) || 0) + 1)
     }
   }
+  return { counts, changes }
+}
+
+function hiddenCoupling(history: Array<{ paths: string[] }>, byPath: Map<string, string>, out: Map<string, Map<string, ModuleLink>>) {
+  const { counts, changes } = countCochangePairs(history)
   const candidates: Array<{ a: string; b: string; shared: number; similarity: number }> = []
   for (const [a, targets] of counts) for (const [b, shared] of targets) {
     const similarity = shared / (changes.get(a)! + changes.get(b)! - shared)
     if (shared >= 5 && similarity >= 0.35) candidates.push({ a, b, shared, similarity })
   }
   candidates.sort((x, y) => y.similarity - x.similarity || y.shared - x.shared || comparePaths(x.a, y.a) || comparePaths(x.b, y.b))
+  const strongest = new Map<string, { from: string; to: string; similarity: number }>()
   for (const { a, b, similarity } of candidates.slice(0, 512)) {
     if (!byPath.has(a) || !byPath.has(b)) continue
     const [from, to] = [byPath.get(a)!, byPath.get(b)!].sort()
@@ -161,12 +137,11 @@ function hiddenCoupling(
     const key = from + '\0' + to
     if ((strongest.get(key)?.similarity || 0) < similarity) strongest.set(key, { from, to, similarity })
   }
+  const hidden = new Map<string, { count: number; strength: number }>()
   for (const { from, to, similarity } of strongest.values()) {
     for (const id of [from, to]) {
       const h = hidden.get(id) || { count: 0, strength: 0 }
-      h.count++
-      h.strength += similarity
-      hidden.set(id, h)
+      h.count++; h.strength += similarity; hidden.set(id, h)
     }
   }
   return hidden
@@ -178,15 +153,8 @@ function internal(files: ClassifiedFile[], edges: FileEdge[]) {
   const eligible = count - excluded.size
   if (!edges.length) return { local: 0, fracture: eligible > 11 ? Math.min(0.55, (eligible - 10) / 18) : 0 }
   const nodes = new Map<string, any>(), out = new Map<string, Set<string>>(), incoming = new Map<string, Set<string>>()
-  for (const { path: p } of files) {
-    nodes.set(p, {})
-    out.set(p, new Set())
-    incoming.set(p, new Set())
-  }
-  for (const { from, to } of edges) {
-    out.get(from)!.add(to)
-    incoming.get(to)!.add(from)
-  }
+  for (const { path: p } of files) { nodes.set(p, {}); out.set(p, new Set()); incoming.set(p, new Set()) }
+  for (const { from, to } of edges) { out.get(from)!.add(to); incoming.get(to)!.add(from) }
   const { groups } = components(nodes, out, incoming)
   const local = sum(groups.map(g => (g.length > 1 ? g.length : 0))) / count
   if (eligible < 5) return { local, fracture: 0 }
@@ -222,8 +190,7 @@ function coupling(out: Map<string, ModuleLink>) {
       strength += w
       if ((edge.kind ?? 0) >= 2) stateful += w
     }
-    weights.set(id, strength)
-    total += strength
+    weights.set(id, strength); total += strength
   }
   const stateRatio = total ? unit(stateful / total) : 0
   let dispersion = 0
@@ -239,8 +206,7 @@ function coupling(out: Map<string, ModuleLink>) {
 }
 
 function information(files: ClassifiedFile[], dispersion: number, fracture: number, heat: number) {
-  const values = files.map(f => (f.cognitivePeak != null ? f.cognitive ?? f.cognitivePeak :
-    f.cognitiveTotal ?? f.cognitive ?? f.complexity ?? 0)).sort((a, b) => a - b)
+  const values = files.map(f => (f.cognitivePeak != null ? f.cognitive ?? f.cognitivePeak : f.cognitiveTotal ?? f.cognitive ?? f.complexity ?? 0)).sort((a, b) => a - b)
   const p95 = values[Math.ceil(0.95 * values.length) - 1]
   const cost = (x: number) => ramp(x, 20, 75)
   const tail = 0.55 * cost(p95) + 0.45 * sum(values.map(cost)) / values.length
@@ -260,27 +226,51 @@ function primaryIssue(m: any, cycleSize: number): string {
   const large = 'God-file ' + (m.max / 1000).toFixed(1) + 'K SLOC'
   if (m.flags & 4) return large
   const candidates: Array<[number, string]> = [
-    [m.tail, 'Cognitive tail P95=' + m.p95],
-    [m.size, large],
-    [m.temporal, 'Hidden temporal coupling'],
+    [m.tail, 'Cognitive tail P95=' + m.p95], [m.size, large], [m.temporal, 'Hidden temporal coupling'],
     [m.propagation, m.state >= 0.35 ? 'Mutable state leak' : 'High propagation fan-out'],
-    [m.cohesion, 'Cohesion fracture'],
-    [m.hotspot, 'Churn complexity hotspot'],
-    [m.drift, 'Main-sequence drift'],
+    [m.cohesion, 'Cohesion fracture'], [m.hotspot, 'Churn complexity hotspot'], [m.drift, 'Main-sequence drift'],
   ]
   const [value, label] = candidates.reduce((a, b) => (a[0] > b[0] ? a : b))
   return value >= 0.25 ? label : 'Balanced axiomatic module'
 }
 
+function computeCyclePenalty(cycle: string[], cross: boolean, local: number, nodes: Map<string, any>, weights: Map<string, number>, total: number, incoming: Set<string>, issues: string[]) {
+  if (!cycle.length) return { knot: 0.28 * local, flags: 0, share: 0, reciprocal: false }
+  let inside = 0, reciprocal = false
+  for (const [id, weight] of weights) {
+    if (nodes.get(id).cycle === cycle) inside += weight
+    if (incoming.has(id)) reciprocal = true
+  }
+  const share = total ? inside / total : 1
+  let knot: number, flags = 0
+  if (!reciprocal && cycle.length >= 9 && share < 0.55) knot = Math.min(0.32, 0.1 + 0.22 * share)
+  else {
+    const base = reciprocal ? 0.56 : 0.42
+    knot = unit(Math.min(base + 0.14 * Math.log(cycle.length), reciprocal ? 0.92 : 0.86) + (cross ? 0.16 : 0) + 0.14 * share)
+    flags = cross ? 1 : 2
+  }
+  issues.push((cross ? '跨区' : '区内') + '循环依赖 · ' + cycle.length + ' 个模块互相可达')
+  return { knot, flags, share, reciprocal }
+}
+
+function appendModuleIssues(issues: string[], p: {
+  fanOut: number; fanIn: number; hiddenCount: number; state: number; stateRatio: number
+  mutable: number; p95: number; max: number; hotspot: number; churn: number; cohesion: number; drift: number
+}) {
+  if (p.fanOut >= 6) issues.push('依赖面过宽 · 直接引用 ' + p.fanOut + ' 个模块')
+  if (p.fanIn >= 6) issues.push('变更影响面大 · ' + p.fanIn + ' 个模块直接引用此处')
+  if (p.hiddenCount) issues.push('隐性耦合 · 与 ' + p.hiddenCount + ' 个无直接依赖的模块频繁同改')
+  if (p.state >= 0.35) issues.push(p.stateRatio >= 0.35 ? '可变状态依赖 · 占对外依赖权重的 ' + Math.round(100 * p.stateRatio) + '%' : '可变状态密集 · 共 ' + p.mutable + ' 处可变声明')
+  if (p.p95 >= 30) issues.push('复杂度长尾 · 文件复杂度 P95 为 ' + p.p95)
+  if (p.max >= 800) issues.push('超大文件 · 文件最大行数为 ' + p.max)
+  if (p.hotspot >= 0.25) issues.push('高复杂度热点 · 近期有 ' + p.churn + ' 次提交改动')
+  if (p.cohesion >= 0.25) issues.push('内聚性偏低 · 文件分组或对外依赖分散')
+  if (p.drift >= 0.25) issues.push('主序列偏离 · 抽象度与依赖方向失衡')
+}
+
 function evaluate(
-  b: any,
-  cross: boolean,
-  nodes: Map<string, any>,
-  out: Map<string, ModuleLink>,
-  incoming: Set<string>,
-  hidden: { count: number; strength: number },
-  localEdges: FileEdge[],
-  heat: number
+  b: any, cross: boolean, nodes: Map<string, any>, out: Map<string, ModuleLink>, incoming: Set<string>,
+  hidden: { count: number; strength: number }, localEdges: FileEdge[], heat: number
 ) {
   const { files, cycle, churn, issues } = b
   const fanOut = out.size, fanIn = incoming.size
@@ -294,27 +284,11 @@ function evaluate(
     const lang = f.language || 'Unknown'
     languages.set(lang, (languages.get(lang) || 0) + Math.max(1, f.loc))
   }
-  b.language ??= [...languages].sort((a, b) => b[1] - a[1])[0][0]
+  b.language ??= [...languages].sort((a, c) => c[1] - a[1])[0][0]
   const { local, fracture } = internal(files, localEdges)
   const { weights, total, stateRatio, dispersion } = coupling(out)
   const { inf, tail, size, cohesion, hotspot, max, p95 } = information(files, dispersion, fracture, heat)
-  let knot = 0.28 * local, flags = 0, share = 0, reciprocal = false
-  if (cycle.length) {
-    let inside = 0
-    for (const [id, weight] of weights) {
-      if (nodes.get(id).cycle === cycle) inside += weight
-      if (incoming.has(id)) reciprocal = true
-    }
-    share = total ? inside / total : 1
-    if (!reciprocal && cycle.length >= 9 && share < 0.55) knot = Math.min(0.32, 0.1 + 0.22 * share)
-    else {
-      const base = reciprocal ? 0.56 : 0.42
-      knot = unit(Math.min(base + 0.14 * Math.log(cycle.length), reciprocal ? 0.92 : 0.86)
-        + (cross ? 0.16 : 0) + 0.14 * share)
-      flags = cross ? 1 : 2
-    }
-    issues.push((cross ? '跨区' : '区内') + '循环依赖 · ' + cycle.length + ' 个模块互相可达')
-  }
+  const cyc = computeCyclePenalty(cycle, cross, local, nodes, weights, total, incoming, issues)
   const scale = nodes.size < 4 ? 0.45 : 1
   const product = unit(Math.log1p(Math.max(0, fanIn * fanOut - 4) ** 0.65) / 5.2)
   const state = Math.max(stateRatio, ramp(mutable / files.length, 1.5, 9.5))
@@ -324,23 +298,13 @@ function evaluate(
   const distance = Math.abs(instability + abstraction - 1)
   const drift = scale * ramp(distance, 0.32, 1) * (!fanIn && !fanOut ? 0 : fanIn && fanOut ? 0.75 : 0.2)
   const temporal = unit(hidden.strength * 0.55)
-  const ind = clamp(100 * (1 - 0.46 * knot - 0.28 * propagation - 0.11 * drift - 0.15 * temporal))
-  if (max >= 2000 && p95 > 40) flags |= 4
+  const ind = clamp(100 * (1 - 0.46 * cyc.knot - 0.28 * propagation - 0.11 * drift - 0.15 * temporal))
+  const flags = cyc.flags | (max >= 2000 && p95 > 40 ? 4 : 0)
   const ceiling = Math.min(flags & 1 ? 61 : flags & 2 ? 77 : 100, flags & 4 ? 68 : 100)
-  if (fanOut >= 6) issues.push('依赖面过宽 · 直接引用 ' + fanOut + ' 个模块')
-  if (fanIn >= 6) issues.push('变更影响面大 · ' + fanIn + ' 个模块直接引用此处')
-  if (hidden.count) issues.push('隐性耦合 · 与 ' + hidden.count + ' 个无直接依赖的模块频繁同改')
-  if (state >= 0.35) issues.push(stateRatio >= 0.35 ?
-    '可变状态依赖 · 占对外依赖权重的 ' + Math.round(100 * stateRatio) + '%' :
-    '可变状态密集 · 共 ' + mutable + ' 处可变声明')
-  if (p95 >= 30) issues.push('复杂度长尾 · 文件复杂度 P95 为 ' + p95)
-  if (max >= 800) issues.push('超大文件 · 文件最大行数为 ' + max)
-  if (hotspot >= 0.25) issues.push('高复杂度热点 · 近期有 ' + churn + ' 次提交改动')
-  if (cohesion >= 0.25) issues.push('内聚性偏低 · 文件分组或对外依赖分散')
-  if (drift >= 0.25) issues.push('主序列偏离 · 抽象度与依赖方向失衡')
+  appendModuleIssues(issues, { fanOut, fanIn, hiddenCount: hidden.count, state, stateRatio, mutable, p95, max, hotspot, churn, cohesion, drift })
   b.metrics = {
-    ind, inf, knot, propagation, drift, temporal, tail, size, cohesion, hotspot, flags, ceiling,
-    local, share, reciprocal, stateRatio, state, instability, abstraction, distance, fracture, dispersion, p95, max,
+    ind, inf, knot: cyc.knot, propagation, drift, temporal, tail, size, cohesion, hotspot, flags, ceiling,
+    local, share: cyc.share, reciprocal: cyc.reciprocal, stateRatio, state, instability, abstraction, distance, fracture, dispersion, p95, max,
   }
   b.metrics.primary = primaryIssue(b.metrics, cycle.length)
   b.score = score(ind, inf, ceiling)
@@ -358,12 +322,28 @@ function repositoryScore(buildings: Building[], reach: number): ScoreSummary {
     large >= 0.4 ? 72 : Math.max(73, 100 - 65 * large),
     cross >= 0.5 && large >= 0.5 ? 39 : 100
   )
-  function aggregate(key: 'ind' | 'inf') {
-    const arithmetic = sum(buildings.map((b, i) => weights[i] * (b.metrics[key] ?? 0))) / total
-    const harmonic = total / sum(buildings.map((b, i) => weights[i] / Math.max(5, b.metrics[key] ?? 0)))
-    return 0.6 * arithmetic + 0.4 * harmonic
-  }
+  const aggregate = (key: 'ind' | 'inf') =>
+    0.6 * sum(buildings.map((b, i) => weights[i] * (b.metrics[key] ?? 0))) / total +
+    0.4 * total / sum(buildings.map((b, i) => weights[i] / Math.max(5, b.metrics[key] ?? 0)))
   return score(clamp(aggregate('ind') - Math.min(20, 24 * Math.max(0, reach - 0.42))), clamp(aggregate('inf')), ceiling)
+}
+
+function collectHistoryCommits(history: CommitFrame[]) {
+  const changes = new Map<string, number>(), lastChange = new Map<string, number>()
+  const commits: Array<{ paths: string[] }> = []
+  let peak = 1
+  for (const { paths = [], batches } of history) {
+    const batchGroups = batches ? batches.map(ids => ids.map(i => paths[i])) : [paths]
+    for (const group of batchGroups) {
+      commits.push({ paths: group })
+      for (const p of new Set(group)) {
+        const count = (changes.get(p) || 0) + 1
+        changes.set(p, count); lastChange.set(p, commits.length)
+        peak = Math.max(peak, count)
+      }
+    }
+  }
+  return { commits, changes, lastChange, norm: Math.max(1, Math.log1p(peak)) }
 }
 
 export interface ModelOptions {
@@ -372,65 +352,35 @@ export interface ModelOptions {
 }
 
 export function model(
-  snapshot: RepoSnapshot,
-  history: CommitFrame[] = [],
-  includeTypes = true,
+  snapshot: RepoSnapshot, history: CommitFrame[] = [], includeTypes = true,
   { compact = true, manifestEntries = false }: ModelOptions = {}
 ): CityModel {
-  const localEdges = new Map<string, FileEdge[]>(), changes = new Map<string, number>()
-  const nodes = new Map<string, any>(), byPath = new Map<string, string>()
+  const localEdges = new Map<string, FileEdge[]>(), nodes = new Map<string, any>(), byPath = new Map<string, string>()
   const out = new Map<string, Map<string, ModuleLink>>(), incoming = new Map<string, Set<string>>()
-
   for (const group of partition(snapshot.files, snapshot.name, compact)) {
     const { id, files } = group
     nodes.set(id, { ...group, loc: files.reduce((n, f) => n + (f.loc || 0), 0), cycle: [], issues: [], churn: 0 })
-    out.set(id, new Map())
-    incoming.set(id, new Set())
-    localEdges.set(id, [])
+    out.set(id, new Map()); incoming.set(id, new Set()); localEdges.set(id, [])
     for (const f of files) byPath.set(f.path, id)
   }
-
   const links: ModuleLink[] = []
   let edgeCount = 0
   for (const e of snapshot.edges) {
-    if (!includeTypes && e.type) continue
-    if (e.manifestEntry !== undefined && e.manifestEntry !== manifestEntries) continue
+    if ((!includeTypes && e.type) || (e.manifestEntry !== undefined && e.manifestEntry !== manifestEntries)) continue
     const from = byPath.get(e.from), to = byPath.get(e.to)
     if (!from || !to) continue
     edgeCount++
-    if (from === to) {
-      if (e.from !== e.to) localEdges.get(from)!.push(e)
-      continue
-    }
+    if (from === to) { if (e.from !== e.to) localEdges.get(from)!.push(e); continue }
     const targets = out.get(from)!
     if (!targets.has(to)) {
       const link: ModuleLink = { from, to, weight: 0, edges: [] }
-      targets.set(to, link)
-      incoming.get(to)!.add(from)
-      links.push(link)
+      targets.set(to, link); incoming.get(to)!.add(from); links.push(link)
     }
-    targets.get(to)!.edges.push(e)
-    targets.get(to)!.weight++
+    targets.get(to)!.edges.push(e); targets.get(to)!.weight++
   }
-
   const { cycles, crossDistrict, groups } = components(nodes, out, incoming)
   const reach = reachability(nodes, groups, out)
-  const lastChange = new Map<string, number>()
-  let peak = 1
-  const commits: Array<{ paths: string[] }> = []
-  for (const { paths = [], batches } of history) {
-    const batchGroups = batches ? batches.map(ids => ids.map(i => paths[i])) : [paths]
-    for (const group of batchGroups) {
-      commits.push({ paths: group })
-      for (const p of new Set(group)) {
-        const count = (changes.get(p) || 0) + 1
-        changes.set(p, count)
-        lastChange.set(p, commits.length)
-        peak = Math.max(peak, count)
-      }
-    }
-  }
-  const norm = Math.max(1, Math.log1p(peak))
+  const { commits, changes, lastChange, norm } = collectHistoryCommits(history)
   const temporal = cochanges(commits, nodes, byPath)
   const hidden = hiddenCoupling(commits, byPath, out)
   const buildings: Building[] = [...nodes.values()]
@@ -443,10 +393,7 @@ export function model(
       heat = Math.max(heat, temperature)
       return { ...file, edits, temperature }
     })
-    evaluate(
-      b, crossDistrict.has(b.cycle), nodes, out.get(b.id)!, incoming.get(b.id)!,
-      hidden.get(b.id) || { count: 0, strength: 0 }, localEdges.get(b.id)!, heat
-    )
+    evaluate(b, crossDistrict.has(b.cycle), nodes, out.get(b.id)!, incoming.get(b.id)!, hidden.get(b.id) || { count: 0, strength: 0 }, localEdges.get(b.id)!, heat)
   }
   return { buildings, links, edgeCount, temporal, cycles, byPath, score: repositoryScore(buildings, reach) }
 }

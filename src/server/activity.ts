@@ -7,14 +7,9 @@ import { constants } from 'node:os'
 import { StringDecoder } from 'node:string_decoder'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { safePath } from '../shared/path.ts'
 
-const excluded = /^(?:\.git|\.hg|\.svn|node_modules|bower_components|vendor|dist|build|target|coverage|out|\.next|\.cache|\.turbo|\.venv|venv|__pycache__|\.terraform|\.build|\.gradle|Pods|DerivedData|\.DS_Store)$/i
-const sensitive = /^(?:\.env(?:\.|$)|\.ssh$|\.aws$|\.gnupg$|\.kube$|\.docker$)|(?:^|[_.-])(?:secrets?|credentials?|passwords?|private[_-]?keys?|api[_-]?keys?|id_rsa|id_ed25519|service[_-]?account)(?:$|[_.-])/i
-
-export function safePath(filePath: unknown): boolean {
-  return typeof filePath === 'string' && !/[\x00-\x1f\\]/.test(filePath) &&
-    !filePath.split('/').some(p => !p || p === '.' || p === '..' || excluded.test(p) || sensitive.test(p))
-}
+export { safePath }
 
 const classes: Array<[string, RegExp]> = [
   ['edit', /edit|patch|replace/], ['write', /write|create/],
@@ -50,6 +45,28 @@ export interface NormalizedActivity {
   kind?: string
 }
 
+function resolveToolTarget(event: any, root: string): { kind: string; targetPath: unknown } | undefined {
+  const tool = event.params ?? event.item ?? event.function ?? event
+  const name = tool.tool_name ?? tool.tool ?? tool.name
+  if (typeof name !== 'string') return
+  const kind = classes.find(([, pattern]) => pattern.test(name.toLowerCase()))?.[0]
+  if (!kind) return
+  let input = tool.tool_input ?? tool.input ?? tool.arguments ?? tool.args ?? {}
+  if (typeof input === 'string') {
+    try { input = JSON.parse(input) } catch { input = {} }
+  }
+  const cwd = tool.cwd ?? event.cwd ?? '.'
+  if (typeof cwd !== 'string' || cwd.includes('://') || cwd.split('/').includes('..')) return
+  const target = input?.file_path ?? input?.path ?? input?.Path ?? input?.filePath ?? input?.TargetFile ?? input?.AbsolutePath ?? input?.directory ??
+    input?.workdir ?? input?.cwd ?? tool.file_path ?? tool.path
+  if (target == null) {
+    if (kind === 'read' || kind === 'write' || kind === 'edit') return
+    return { kind, targetPath: cwd }
+  }
+  if (typeof target !== 'string' || !target || target.includes('://') || target.split('/').includes('..')) return
+  return { kind, targetPath: isAbsolute(target) ? target : resolve(root, cwd, target) }
+}
+
 export function normalizeActivity(event: any, root: string, direct = false): NormalizedActivity | undefined {
   if (!event || typeof event !== 'object' || Array.isArray(event)) return
   let kind: string | undefined, targetPath: unknown
@@ -60,26 +77,10 @@ export function normalizeActivity(event: any, root: string, direct = false): Nor
     if (kind === 'command' && event.kind === 'agent') kind = 'agent'
     targetPath = event.path
   } else {
-    const tool = event.params ?? event.item ?? event.function ?? event
-    const name = tool.tool_name ?? tool.tool ?? tool.name
-    if (typeof name !== 'string') return
-    kind = classes.find(([, pattern]) => pattern.test(name.toLowerCase()))?.[0]
-    if (!kind) return
-    let input = tool.tool_input ?? tool.input ?? tool.arguments ?? tool.args ?? {}
-    if (typeof input === 'string') {
-      try { input = JSON.parse(input) } catch { input = {} }
-    }
-    const cwd = tool.cwd ?? event.cwd ?? '.'
-    if (typeof cwd !== 'string' || cwd.includes('://') || cwd.split('/').includes('..')) return
-    const target = input?.file_path ?? input?.path ?? input?.Path ?? input?.filePath ?? input?.TargetFile ?? input?.AbsolutePath ?? input?.directory ??
-      input?.workdir ?? input?.cwd ?? tool.file_path ?? tool.path
-    if (target == null) {
-      if (kind === 'read' || kind === 'write' || kind === 'edit') return
-      targetPath = cwd
-    } else {
-      if (typeof target !== 'string' || !target || target.includes('://') || target.split('/').includes('..')) return
-      targetPath = isAbsolute(target) ? target : resolve(root, cwd, target)
-    }
+    const resolved = resolveToolTarget(event, root)
+    if (!resolved) return
+    kind = resolved.kind
+    targetPath = resolved.targetPath
   }
   const local = scopedPath(root, targetPath)
   if (!local) return
@@ -90,12 +91,74 @@ export function normalizeActivity(event: any, root: string, direct = false): Nor
 
 const MAX_LINE = 262144
 
+type EmitFn = (tool: any, id?: unknown) => void
+
+function emitClaudeBlock(block: any, cwd: unknown, emit: EmitFn) {
+  if (block?.type === 'tool_use' || block?.type === 'server_tool_use') {
+    emit({ name: block.name, input: block.input, cwd }, block.id)
+  }
+}
+
+function handleStreamEvent(event: any, blocks: Map<number, { block: any; text: string }>, emit: EmitFn) {
+  const part = event.event, index = part?.index
+  if (part?.type === 'message_start' || part?.type === 'message_stop') blocks.clear()
+  if (!Number.isSafeInteger(index) || index < 0) return
+  if (part.type === 'content_block_start') {
+    blocks.delete(index)
+    const block = part.content_block
+    if (blocks.size < 8 && (block?.type === 'tool_use' || block?.type === 'server_tool_use')) {
+      blocks.set(index, { block, text: '' })
+    }
+    return
+  }
+  const state = blocks.get(index)
+  if (!state) return
+  if (part.type === 'content_block_delta' && part.delta?.type === 'input_json_delta') {
+    const fragment = part.delta.partial_json
+    if (typeof fragment !== 'string' || state.text.length + fragment.length > MAX_LINE) blocks.delete(index)
+    else state.text += fragment
+  } else if (part.type === 'content_block_stop') {
+    blocks.delete(index)
+    if (state.text) {
+      try { emitClaudeBlock({ ...state.block, input: JSON.parse(state.text) }, event.cwd, emit) } catch {}
+    } else emitClaudeBlock(state.block, event.cwd, emit)
+  }
+}
+
+function handleCodexItem(event: any, emit: EmitFn) {
+  const item = event.item
+  if (!item || item.status === 'failed') return
+  const cwd = item.cwd ?? event.cwd
+  if (item.type === 'file_change' && Array.isArray(item.changes)) {
+    for (const change of item.changes) {
+      if (!change || typeof change.path !== 'string') continue
+      emit({ name: ['add', 'create'].includes(change.kind) ? 'Write' : 'Edit', path: change.path, cwd }, item.id)
+    }
+  } else if (item.type === 'command_execution') {
+    const parsed = item.parsed_command ?? item.parsedCommand
+    let structured = false
+    if (Array.isArray(parsed)) {
+      for (const op of parsed) {
+        if (!['read', 'search', 'list_files'].includes(op?.type)) continue
+        structured = true
+        emit({ name: op.type === 'read' ? 'Read' : 'Search', path: op.path, cwd }, item.id)
+      }
+    }
+    if (!structured) emit({ name: 'Command', cwd }, item.id)
+  } else if (item.type === 'mcp_tool_call' || item.type === 'dynamic_tool_call') {
+    emit({ name: item.tool ?? item.name, arguments: item.arguments, cwd }, item.id)
+  } else if (item.type === 'collab_tool_call') emit({ name: 'Agent', cwd }, item.id)
+  else if (item.type === 'web_search') emit({ name: 'Search', cwd }, item.id)
+  else if (item.type === 'function_call') emit({ ...item, cwd }, item.call_id ?? item.id)
+}
+
 export function createActivityParser(root: string) {
-  const seen = new Map<string, boolean>(), blocks = new Map<number, { block: any; text: string }>()
-  function parse(event: any): NormalizedActivity[] {
+  const seen = new Map<string, boolean>()
+  const blocks = new Map<number, { block: any; text: string }>()
+  return function parse(event: any): NormalizedActivity[] {
     if (!event || typeof event !== 'object' || Array.isArray(event)) return []
     const events: NormalizedActivity[] = []
-    function emit(tool: any, id?: unknown) {
+    const emit: EmitFn = (tool, id) => {
       const payload = normalizeActivity(tool, root)
       if (!payload) return
       if (typeof id === 'string' && id.length > 0 && id.length <= 256) {
@@ -106,69 +169,17 @@ export function createActivityParser(root: string) {
       }
       events.push(payload)
     }
-    function claude(block: any) {
-      if (block?.type === 'tool_use' || block?.type === 'server_tool_use') {
-        emit({ name: block.name, input: block.input, cwd: event.cwd }, block.id)
-      }
-    }
     if (event.type === 'thread.started' || (event.type === 'system' && event.subtype === 'init')) {
-      seen.clear()
-      blocks.clear()
+      seen.clear(); blocks.clear()
     } else if (event.type === 'assistant') {
       const content = event.message?.content
-      if (Array.isArray(content)) content.forEach(claude)
+      if (Array.isArray(content)) content.forEach((b: any) => emitClaudeBlock(b, event.cwd, emit))
     } else if (event.type === 'stream_event') {
-      const part = event.event
-      const index = part?.index
-      if (part?.type === 'message_start' || part?.type === 'message_stop') blocks.clear()
-      if (!Number.isSafeInteger(index) || index < 0) return events
-      if (part.type === 'content_block_start') {
-        blocks.delete(index)
-        const block = part.content_block
-        if (blocks.size < 8 && (block?.type === 'tool_use' || block?.type === 'server_tool_use')) {
-          blocks.set(index, { block, text: '' })
-        }
-      } else if (blocks.has(index)) {
-        const state = blocks.get(index)!
-        if (part.type === 'content_block_delta' && part.delta?.type === 'input_json_delta') {
-          const fragment = part.delta.partial_json
-          if (typeof fragment !== 'string' || state.text.length + fragment.length > MAX_LINE) blocks.delete(index)
-          else state.text += fragment
-        } else if (part.type === 'content_block_stop') {
-          blocks.delete(index)
-          if (state.text) {
-            try { claude({ ...state.block, input: JSON.parse(state.text) }) } catch {}
-          } else claude(state.block)
-        }
-      }
+      handleStreamEvent(event, blocks, emit)
     } else if (['item.started', 'item.updated', 'item.completed'].includes(event.type)) {
-      const item = event.item
-      if (!item || item.status === 'failed') return events
-      const cwd = item.cwd ?? event.cwd
-      if (item.type === 'file_change' && Array.isArray(item.changes)) {
-        for (const change of item.changes) {
-          if (!change || typeof change.path !== 'string') continue
-          const name = ['add', 'create'].includes(change.kind) ? 'Write' : 'Edit'
-          emit({ name, path: change.path, cwd }, item.id)
-        }
-      } else if (item.type === 'command_execution') {
-        const parsed = item.parsed_command ?? item.parsedCommand
-        let structured = false
-        if (Array.isArray(parsed)) {
-          for (const op of parsed) {
-            if (!['read', 'search', 'list_files'].includes(op?.type)) continue
-            structured = true
-            emit({ name: op.type === 'read' ? 'Read' : 'Search', path: op.path, cwd }, item.id)
-          }
-        }
-        if (!structured) emit({ name: 'Command', cwd }, item.id)
-      } else if (item.type === 'mcp_tool_call' || item.type === 'dynamic_tool_call') {
-        emit({ name: item.tool ?? item.name, arguments: item.arguments, cwd }, item.id)
-      } else if (item.type === 'collab_tool_call') emit({ name: 'Agent', cwd }, item.id)
-      else if (item.type === 'web_search') emit({ name: 'Search', cwd }, item.id)
-      else if (item.type === 'function_call') emit({ ...item, cwd }, item.call_id ?? item.id)
+      handleCodexItem(event, emit)
     } else if (event.type === 'tool_use' || event.type === 'server_tool_use') {
-      claude(event)
+      emitClaudeBlock(event, event.cwd, emit)
     } else if (event.type === 'function_call' || event.type === 'response.output_item.done') {
       const tool = event.item ?? event
       if (tool.type === 'function_call') emit(tool, tool.call_id ?? tool.id)
@@ -177,7 +188,6 @@ export function createActivityParser(root: string) {
     }
     return events
   }
-  return parse
 }
 
 function post(event: NormalizedActivity, port: number, signal: AbortSignal): Promise<boolean> {
@@ -196,85 +206,91 @@ function post(event: NormalizedActivity, port: number, signal: AbortSignal): Pro
   })
 }
 
-async function relay(root: string, port: number, args: string[]) {
-  if (!statSync(root).isDirectory() || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('invalid arguments')
+function spawnRelayChild(root: string, args: string[], onOutputError: () => void) {
+  const child = spawn(args[0], args.slice(1), { cwd: root, shell: false, stdio: ['inherit', 'pipe', 'inherit'] })
+  process.stdout.on('error', onOutputError)
+  const exit = new Promise<number>(resolveExit => {
+    child.once('error', () => resolveExit(127))
+    child.once('close', (code, signal) => resolveExit(code ?? 128 + ((signal && (constants.signals as any)[signal]) || 0)))
+  })
+  const handlers = new Map<NodeJS.Signals, () => void>()
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    const forward = () => { if (child.exitCode === null && !child.signalCode) child.kill(signal) }
+    process.on(signal, forward)
+    handlers.set(signal, forward)
   }
-  const parse = createActivityParser(root), decoder = new StringDecoder('utf8')
-  const stop = new AbortController()
-  let sent = 0, skipped = 0, failed = 0, line = '', overflow = false, pending = 0
+  return { child, exit, handlers }
+}
+
+function createRelayDispatcher(root: string, port: number, stop: AbortController) {
+  const parse = createActivityParser(root)
+  let sent = 0, skipped = 0, failed = 0, pending = 0
   let queue = Promise.resolve()
-  function enqueue(event: NormalizedActivity) {
+  const enqueue = (event: NormalizedActivity) => {
     if (pending >= 256) { failed++; return }
     pending++
     queue = queue.then(async () => {
-      try {
-        if (!stop.signal.aborted && await post(event, port, stop.signal)) { sent++; return }
-      } catch {}
+      try { if (!stop.signal.aborted && await post(event, port, stop.signal)) { sent++; return } }
+      catch {}
       finally { pending-- }
       failed++
     })
   }
-  function flush() {
-    const data = line
-    line = ''
-    if (overflow) { overflow = false; skipped++; return }
+  const flushLine = (data: string, overflow: boolean) => {
+    if (overflow) { skipped++; return }
     if (!data.trim()) return
     let events: NormalizedActivity[] | undefined
     try { events = parse(JSON.parse(data)) } catch {}
     if (!events?.length) { skipped++; return }
     events.forEach(enqueue)
   }
-  let child: ReturnType<typeof spawn> | undefined
-  let exit: Promise<number> | undefined
+  return { flushLine, getPending: () => pending, wait: () => queue, stats: () => ({ sent, skipped, failed }) }
+}
+
+async function pumpRelayStream(
+  source: AsyncIterable<any>, isChild: boolean, isOutputFailed: () => boolean,
+  disp: ReturnType<typeof createRelayDispatcher>
+) {
+  const decoder = new StringDecoder('utf8')
+  let line = '', overflow = false
+  for await (const bytes of source) {
+    if (isChild) {
+      if (isOutputFailed()) break
+      if (!process.stdout.write(bytes)) { try { await once(process.stdout, 'drain') } catch { break } }
+    }
+    const parts = decoder.write(bytes as Buffer).split('\n')
+    for (const [i, part] of parts.entries()) {
+      if (i) { disp.flushLine(line, overflow); line = ''; overflow = false }
+      if (!isChild && disp.getPending() >= 128) await disp.wait()
+      if (line.length + part.length > MAX_LINE) overflow = true
+      if (!overflow) line += part
+    }
+  }
+  if (!isOutputFailed()) disp.flushLine(line + decoder.end(), overflow)
+}
+
+async function relay(root: string, port: number, args: string[]) {
+  if (!statSync(root).isDirectory() || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('invalid arguments')
+  const stop = new AbortController(), disp = createRelayDispatcher(root, port, stop)
   let outputFailed = false
-  const handlers = new Map<NodeJS.Signals, () => void>()
-  function closeOutput() {
+  const proc = args.length ? spawnRelayChild(root, args, () => {
     outputFailed = true
-    if (child?.exitCode === null && !child.signalCode) child.kill('SIGTERM')
-  }
-  if (args.length) {
-    child = spawn(args[0], args.slice(1), { cwd: root, shell: false, stdio: ['inherit', 'pipe', 'inherit'] })
-    process.stdout.on('error', closeOutput)
-    exit = new Promise(resolveExit => {
-      child!.once('error', () => resolveExit(127))
-      child!.once('close', (code, signal) => resolveExit(code ?? 128 + ((signal && (constants.signals as any)[signal]) || 0)))
-    })
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
-      const forward = () => { if (child?.exitCode === null && !child.signalCode) child.kill(signal) }
-      process.on(signal, forward)
-      handlers.set(signal, forward)
-    }
-  }
+    if (proc?.child.exitCode === null && !proc.child.signalCode) proc.child.kill('SIGTERM')
+  }) : undefined
   try {
-    for await (const bytes of (child?.stdout ?? process.stdin)) {
-      if (child) {
-        if (outputFailed) break
-        if (!process.stdout.write(bytes)) {
-          try { await once(process.stdout, 'drain') } catch { break }
-        }
-      }
-      const parts = decoder.write(bytes as Buffer).split('\n')
-      for (const [i, part] of parts.entries()) {
-        if (i) flush()
-        if (!child && pending >= 128) await queue
-        if (line.length + part.length > MAX_LINE) overflow = true
-        if (!overflow) line += part
-      }
-    }
-    if (!outputFailed) {
-      line += decoder.end()
-      flush()
-    }
-    if (child && exit) process.exitCode = await exit
-    const timer = child && setTimeout(() => stop.abort(), 1500)
-    await queue
+    await pumpRelayStream(proc?.child.stdout ?? process.stdin, !!proc, () => outputFailed, disp)
+    if (proc) process.exitCode = await proc.exit
+    const timer = proc && setTimeout(() => stop.abort(), 1500)
+    await disp.wait()
     if (timer) clearTimeout(timer)
   } finally {
-    for (const [signal, handler] of handlers) process.off(signal, handler)
-    if (child?.exitCode === null && !child.signalCode) child.kill('SIGTERM')
+    if (proc) {
+      for (const [signal, handler] of proc.handlers) process.off(signal, handler)
+      if (proc.child.exitCode === null && !proc.child.signalCode) proc.child.kill('SIGTERM')
+    }
   }
-  if (child) {
+  const { sent, skipped, failed } = disp.stats()
+  if (proc) {
     if (process.exitCode === 127) console.error('子命令不存在或返回了 127，请检查命令路径。')
     if (failed) console.error('地图未收到 %d 条活动，子命令退出状态已保留。', failed)
   } else {
