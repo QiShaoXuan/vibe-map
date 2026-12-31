@@ -55,6 +55,18 @@ export interface VibePalette {
   shadow: string
   slabFill: string
   slabStroke: string
+  ambient: {
+    pedInk: string
+    pedCoats: [string, string, string]
+    craftFillTop: string
+    craftFillSide: string
+    craftFillAccent: string
+    craftInk: string
+    craftAccent: string
+    craftTrailJet: string
+    craftTrailLine: string
+    craftShadowAlpha: number
+  }
 }
 
 export const PALETTES: Record<ThemeMode, VibePalette> = {
@@ -119,6 +131,18 @@ export const PALETTES: Record<ThemeMode, VibePalette> = {
     shadow: 'rgba(37,53,74,0.09)',
     slabFill: 'rgba(75,95,112,0.07)',
     slabStroke: 'rgba(58,82,98,0.44)',
+    ambient: {
+      pedInk: 'rgba(62,58,52,0.82)',
+      pedCoats: ['rgba(84,74,64,0.88)', 'rgba(46,118,106,0.86)', 'rgba(148,96,64,0.86)'],
+      craftFillTop: 'rgba(255,252,246,0.90)',
+      craftFillSide: 'rgba(224,215,200,0.86)',
+      craftFillAccent: 'rgba(34,137,119,0.34)',
+      craftInk: 'rgba(54,52,48,0.86)',
+      craftAccent: '#228977',
+      craftTrailJet: 'rgba(255,255,255,',
+      craftTrailLine: 'rgba(98,108,118,',
+      craftShadowAlpha: 0.42,
+    },
   },
   dark: {
     name: 'DEEP CYANOTYPE',
@@ -181,6 +205,18 @@ export const PALETTES: Record<ThemeMode, VibePalette> = {
     shadow: 'rgba(4,8,16,0.34)',
     slabFill: 'rgba(110,151,191,0.12)',
     slabStroke: 'rgba(138,184,230,0.40)',
+    ambient: {
+      pedInk: 'rgba(196,226,252,0.88)',
+      pedCoats: ['rgba(138,184,230,0.92)', 'rgba(102,212,202,0.90)', 'rgba(226,184,126,0.88)'],
+      craftFillTop: 'rgba(180,218,252,0.22)',
+      craftFillSide: 'rgba(92,152,208,0.28)',
+      craftFillAccent: 'rgba(90,208,226,0.44)',
+      craftInk: 'rgba(214,236,255,0.92)',
+      craftAccent: '#5ad0e2',
+      craftTrailJet: 'rgba(182,226,255,',
+      craftTrailLine: 'rgba(138,184,230,',
+      craftShadowAlpha: 0.36,
+    },
   },
 }
 

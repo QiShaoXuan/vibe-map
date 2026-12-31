@@ -1,6 +1,7 @@
 // VibeMap 架构图鉴与评分体系说明弹窗。
 // 与源码阅读弹窗（reader.ts）共用一致的建筑图纸视觉语言，支持浅色 ARCHIVAL RAG 与深色 DEEP CYANOTYPE。
 import { building, family, styleColor } from "../city/architecture.js";
+import { aircraftGeometry } from "../city/ambient.js";
 import { resolvePalette } from "../city/palette.js";
 export const ARCH_CATALOG = [
     { key: 'glass', name: '玻璃幕墙', code: 'SKIN', sampleLang: 'TypeScript', languages: 'TypeScript / TSX / Vue / Svelte / CSS / HTML', desc: '通透玻璃立面与收分腰线，可透视内部核心筒与楼层彩条；高层带斜撑与塔冠。' },
@@ -284,20 +285,21 @@ function renderDiagnosticsTab() {
     wrap.append(badges);
     return wrap;
 }
-function renderLinksVfxTab() {
+function renderLinksVfxTab(theme = 'light') {
+    const pal = resolvePalette(theme);
     const wrap = el('div', 'vg-section');
-    wrap.append(el('p', 'vg-lead', '地图通过不同高度与颜色的连线区分依赖类型，并在实时工作区通过三维轴测动效呈现 AI 正在执行的操作。'));
+    wrap.append(el('p', 'vg-lead', '地图通过不同高度与颜色的连线区分依赖类型，在实时工作区通过三维轴测动效呈现 AI 正在执行的操作，并配有适配浅/深双主题的城市动态行人及高空飞行器。'));
     const list = el('div', 'vg-list');
     for (const [kind, tag, color, title, desc] of [
-        ['viaduct', '铜橙高架桥', '#bf7248', '核心静态依赖（Viaduct）', '跨街区或主方向强依赖，带方向箭头与流动脉冲；单栋楼默认最多展示 4 条主高架。'],
-        ['conduit', '青色地下管道', '#368a8e', '次级/同区依赖（Conduit）', '沿街道折角布设于地下四层（-1.8m 至 -3.8m），选中楼栋时高亮清晰显示。'],
-        ['cycle', '双股循环红线', '#c84336', '循环依赖弧线（Cycle Knot）', '选中循环模块时以 36 段双股红线与箭头标示同环路模块，独立于高架数量上限。'],
-        ['temporal', '紫色虚线弧', '#9462a2', 'Git 共同修改（Temporal）', '在图层中切换「Git 共同修改」后可见，连接历史上频繁同改的模块。'],
-        ['read', '[READ] 扫描片', '#36a896', 'AI 读取文件', '青色 3D 水平扫描片沿楼体上下扫掠，配垂直光束与地基轴测波纹。'],
-        ['write', '[WRITE ^] 脚手架', '#c44d3e', 'AI 编辑 / 写入文件', '屋顶高亮线框、施工脚手架、上升微粒与双层地面波纹；连续命中显示 ×N 次数。'],
-        ['search', '[SEARCH] 雷达扇区', '#5b7ea6', 'AI 搜索代码', '建筑中段旋转的 3D 轴测雷达扇区与虚线扫频环。'],
-        ['command', '[CMD] 菱形冲击波', '#9462a2', 'AI 执行命令', '地块地面扩散的 3D 菱形冲击波与竖直脉冲柱。'],
-        ['agent', '[AGENT] 绯红信标', '#b82e3a', '子代理 / 多 Agent 协作', '楼顶轨道光环与十字信标，不同 Agent 的连续操作以带流光的轨迹弧相连。'],
+        ['viaduct', '铜橙高架桥', pal.copper, '核心静态依赖（Viaduct）', '跨街区或主方向强依赖，带方向箭头与流动脉冲；单栋楼默认最多展示 4 条主高架。'],
+        ['conduit', '青色地下管道', pal.conduit, '次级/同区依赖（Conduit）', '沿街道折角布设于地下四层（-1.8m 至 -3.8m），选中楼栋时高亮清晰显示。'],
+        ['cycle', '双股循环红线', pal.cycle, '循环依赖弧线（Cycle Knot）', '选中循环模块时以 36 段双股红线与箭头标示同环路模块，独立于高架数量上限。'],
+        ['temporal', '紫色虚线弧', pal.temporal, 'Git 共同修改（Temporal）', '在图层中切换「Git 共同修改」后可见，连接历史上频繁同改的模块。'],
+        ['read', '[READ] 扫描片', pal.vfx.read, 'AI 读取文件', '青色 3D 水平扫描片沿楼体上下扫掠，配垂直光束与地基轴测波纹。'],
+        ['write', '[WRITE ^] 脚手架', pal.vfx.edit, 'AI 编辑 / 写入文件', '屋顶高亮线框、施工脚手架、上升微粒与双层地面波纹；连续命中显示 ×N 次数。'],
+        ['search', '[SEARCH] 雷达扇区', pal.vfx.search, 'AI 搜索代码', '建筑中段旋转的 3D 轴测雷达扇区与虚线扫频环。'],
+        ['command', '[CMD] 菱形冲击波', pal.vfx.command, 'AI 执行命令', '地块地面扩散的 3D 菱形冲击波与竖直脉冲柱。'],
+        ['agent', '[AGENT] 绯红信标', pal.vfx.agent, '子代理 / 多 Agent 协作', '楼顶轨道光环与十字信标，不同 Agent 的连续操作以带流光的轨迹弧相连。'],
     ]) {
         const row = el('div', 'vg-item vg-item-visual');
         const glyph = el('div', 'vg-glyph');
@@ -312,7 +314,100 @@ function renderLinksVfxTab() {
         list.append(row);
     }
     wrap.append(list);
+    const craftGrid = el('div', 'vg-arch-grid');
+    for (const [kind, name, code, desc] of [
+        ['glider', '折纸滑翔机', 'GLIDER', '极简三角折面双翼与中脊折痕，最轻盈的建筑草图风飞行器。'],
+        ['prop', '螺旋桨测绘机', 'SURVEY PROP', '修长机身、平直主翼、旋转桨盘与淡虚线测绘尾迹。'],
+        ['jet', '后掠翼喷气机', 'JETLINER', '高空高速巡航，带后掠翼、双短舱与双条渐隐凝结尾迹。'],
+        ['airship', '经纬线飞艇', 'AIRSHIP', '经纬肋条气囊与下悬吊舱，悠闲掠过城市天际线。'],
+    ]) {
+        const card = el('div', 'vg-arch');
+        const preview = el('div', 'vg-preview vg-preview-craft');
+        preview.innerHTML = renderAircraftSvg(kind, theme);
+        const info = el('div', 'vg-arch-info');
+        const head = el('div', 'vg-arch-head');
+        const left = el('span', '');
+        left.append(el('strong', '', name + ' '), el('span', 'vg-arch-code', code));
+        head.append(left);
+        info.append(head, el('div', 'vg-arch-desc', desc));
+        card.append(preview, info);
+        craftGrid.append(card);
+    }
+    wrap.append(el('p', 'vg-lead', '城市动态配景（可在 ⌘K → 图层和剖切中开关）：行人严格沿道路人行道与广场喷泉环漫步、绝不穿楼，进出采用平滑渐变；每隔 10–22 秒有 4 种建筑图纸风 3D 飞行器渐入掠过天空并投射柔和地面影子，全部自动适配浅色与深色蓝图。'), craftGrid);
     return wrap;
+}
+/** 用真实 3D 飞行器几何引擎为 4 种飞行器渲染浅/深主题 SVG 缩略图。 */
+export function renderAircraftSvg(kind, theme = 'light') {
+    const pal = resolvePalette(theme);
+    const sample = {
+        id: 1,
+        kind,
+        startX: -10, startY: -10, endX: 10, endY: 10,
+        dx: Math.SQRT1_2, dy: Math.SQRT1_2 * 0.45,
+        x: 0, y: 0, z: 0, targetZ: 0,
+        totalDist: 20, traveled: 10, speed: 5, scale: 3.4,
+        age: 1.2, alpha: 1,
+        trail: kind === 'airship' ? [] : [[-4.8, -2.1, 0], [-2.8, -1.2, 0]],
+        trailRight: kind === 'jet' ? [[-4.8, -0.7, 0], [-2.8, 0.2, 0]] : undefined,
+    };
+    const lenD = Math.hypot(sample.dx, sample.dy);
+    sample.dx /= lenD;
+    sample.dy /= lenD;
+    const geom = aircraftGeometry(sample);
+    const yaw = Math.PI / 4, pitch = Math.atan(Math.SQRT1_2);
+    const co = Math.cos(yaw), si = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const proj = ([x, y, z]) => [
+        x * co - y * si,
+        (x * si + y * co) * sp - z * cp,
+    ];
+    const allPts = [];
+    const fills = geom.fills.map(f => {
+        const ps = f.points.map(proj);
+        allPts.push(...ps);
+        return { d: 'M' + ps.map(p => p[0].toFixed(2) + ' ' + p[1].toFixed(2)).join(' L') + 'Z', shade: f.shade };
+    });
+    const strokes = geom.strokes.map(st => {
+        const ps = st.points.map(proj);
+        allPts.push(...ps);
+        return {
+            d: 'M' + ps.map(p => p[0].toFixed(2) + ' ' + p[1].toFixed(2)).join(' L') + (st.closed ? 'Z' : ''),
+            width: st.width,
+            dashed: st.dashed,
+            accent: st.accent,
+        };
+    });
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const [x, y] of allPts) {
+        if (x < minX)
+            minX = x;
+        if (x > maxX)
+            maxX = x;
+        if (y < minY)
+            minY = y;
+        if (y > maxY)
+            maxY = y;
+    }
+    const padX = Math.max(0.8, (maxX - minX) * 0.16);
+    const padY = Math.max(0.8, (maxY - minY) * 0.22);
+    const vbW = Math.max(1, maxX - minX + padX * 2);
+    const vbH = Math.max(1, maxY - minY + padY * 2);
+    const sw = vbW / 76;
+    const fillMap = {
+        top: pal.ambient.craftFillTop,
+        side: pal.ambient.craftFillSide,
+        accent: pal.ambient.craftFillAccent,
+    };
+    const out = [
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${(minX - padX).toFixed(2)} ${(minY - padY).toFixed(2)} ${vbW.toFixed(2)} ${vbH.toFixed(2)}" stroke-linejoin="round" stroke-linecap="round">`,
+    ];
+    for (const f of fills)
+        out.push(`<path d="${f.d}" fill="${fillMap[f.shade]}" stroke="none"/>`);
+    for (const st of strokes) {
+        const dash = st.dashed ? ` stroke-dasharray="${st.dashed.map(v => (v * sw * 0.9).toFixed(2)).join(' ')}"` : '';
+        out.push(`<path d="${st.d}" fill="none" stroke="${st.accent ? pal.ambient.craftAccent : pal.ambient.craftInk}" stroke-width="${(st.width * sw * 0.95).toFixed(3)}"${dash}/>`);
+    }
+    out.push('</svg>');
+    return out.join('');
 }
 function renderControlsTab() {
     const wrap = el('div', 'vg-section');
@@ -329,6 +424,7 @@ function renderControlsTab() {
         ['架构巡航（自动多角度漫游）', 'T'],
         ['逐帧回放 Git 历史', '← / →'],
         ['导出独立 A1 双文件（SVG+PDF）', 'E'],
+        ['切换深色 / 浅色主题', 'D'],
         ['搜索模块/文件与图层菜单', '⌘K / 右键倍率'],
         ['打开本图鉴说明', '?'],
     ]) {
@@ -367,7 +463,7 @@ export function openGuide({ data, theme = 'light', repo = '', statsText = '' } =
         ['综合评分 · AAI', () => renderScoringTab()],
         ['12 种建筑图鉴', () => renderArchTab(data, theme)],
         ['建筑提示与诊断', () => renderDiagnosticsTab()],
-        ['连线与实时动效', () => renderLinksVfxTab()],
+        ['连线与实时动效', () => renderLinksVfxTab(theme)],
         ['交互与快捷键', () => renderControlsTab()],
     ];
     const tabBar = el('div', 'vg-tabs');

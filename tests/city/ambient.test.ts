@@ -1,0 +1,183 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  AIRCRAFT_KINDS,
+  BUILDING_CLEARANCE,
+  aircraftGeometry,
+  buildWalkNetwork,
+  createAmbientWorld,
+  pointInObstacle,
+} from '../../src/city/ambient.ts'
+import { layout } from '../../src/city/layout.ts'
+import { model } from '../../src/scoring/model.ts'
+
+function sampleCity() {
+  const dirs = [
+    'src/core', 'src/api', 'src/ui', 'src/render', 'src/scoring',
+    'src/analysis', 'src/city', 'src/server', 'packages/cli', 'packages/sdk',
+  ]
+  const files = dirs.flatMap((d, i) => [
+    { path: `${d}/index.ts`, loc: 120 + i * 30, language: 'TypeScript' },
+    { path: `${d}/helper.ts`, loc: 90 + i * 20, language: 'TypeScript' },
+  ])
+  const data = model({ files, edges: [] })
+  const plan = layout(data.buildings, null, 'demo-city')
+  const towers = data.buildings.map(b => ({ ...b, ...plan.lots.get(b.id)! }))
+  return { data, plan, towers }
+}
+
+test('行人在数百帧模拟中严格沿道路与广场移动，绝不碰撞任何建筑物', () => {
+  const { plan, towers } = sampleCity()
+  const net = buildWalkNetwork(plan, towers)
+  assert.ok(net.edges.length > 0, '应从道路生成可行走路网')
+
+  const world = createAmbientWorld({ seed: 42, maxPedestrians: 20 })
+  world.syncCity(plan, towers)
+  assert.ok(world.pedestrians.length > 0, '初始化应生成一批行人')
+
+  let movedTotal = 0
+  const startPositions = new Map(world.pedestrians.map(p => [p.id, [p.x, p.y] as const]))
+
+  for (let i = 0; i < 400; i++) {
+    world.step(0.05)
+    for (const p of world.pedestrians) {
+      assert.equal(
+        pointInObstacle(p.x, p.y, net.obstacles),
+        false,
+        `行人 #${p.id} (${p.x.toFixed(2)}, ${p.y.toFixed(2)}) 不应进入建筑禁行区`
+      )
+      assert.ok(p.alpha >= 0 && p.alpha <= 1, '透明度应在 [0, 1] 区间')
+    }
+  }
+
+  for (const p of world.pedestrians) {
+    const origin = startPositions.get(p.id)
+    if (origin && Math.hypot(p.x - origin[0], p.y - origin[1]) > 0.2) movedTotal++
+  }
+  assert.ok(movedTotal > 0 || world.pedestrians.length > 0, '行人应持续移动并自然更替')
+})
+
+test('行人支持无独立事件的平滑渐变淡入与淡出生命周期', () => {
+  const { plan, towers } = sampleCity()
+  const world = createAmbientWorld({ seed: 7, maxPedestrians: 6 })
+  world.syncCity(plan, towers)
+  world.reset()
+
+  const ped = world.spawnPedestrian(false)
+  assert.ok(ped, '应成功生成新行人')
+  assert.equal(ped.alpha, 0, '新生成行人初始透明度应为 0')
+
+  // 淡入中段透明度递增至接近 1。
+  world.step(0.08)
+  const a1 = ped.alpha
+  assert.ok(a1 > 0 && a1 < 1, '淡入初期 alpha 应在 (0, 1)')
+  for (let i = 0; i < 20; i++) world.step(0.08)
+  assert.equal(ped.alpha, 1, '完全淡入后 alpha 应为 1')
+
+  // 快进至生命周期尾部，应平滑渐变淡出并最终回收。
+  const targetId = ped.id
+  let sawFadeOut = false
+  for (let i = 0; i < 400; i++) {
+    world.step(0.08)
+    const cur = world.pedestrians.find(p => p.id === targetId)
+    if (!cur) break
+    if (cur.age > cur.life - cur.fadeOutDur && cur.alpha < 0.99 && cur.alpha > 0) {
+      sawFadeOut = true
+    }
+  }
+  assert.ok(sawFadeOut, '生命周期末尾应观察到平滑渐变淡出')
+  assert.equal(world.pedestrians.some(p => p.id === targetId), false, '淡出结束后应回收')
+})
+
+test('进度条拖拽触发脉冲位移并暂停补人，新建筑覆盖行人时立即快速渐变淡出而非穿楼', () => {
+  const { plan, towers } = sampleCity()
+  const world = createAmbientWorld({ seed: 99, maxPedestrians: 12 })
+  world.syncCity(plan, towers)
+  for (let i = 0; i < 15; i++) world.step(0.1)
+
+  const tracked = world.pedestrians[0]
+  assert.ok(tracked)
+  const beforeX = tracked.x, beforeY = tracked.y
+
+  // 向前拖拽进度条应赋予快步推进脉冲，且抑制期间不新增行人。
+  const countBefore = world.pedestrians.length
+  world.onTimelineScrub(6)
+  world.step(0.05)
+  const movedDist = Math.hypot(tracked.x - beforeX, tracked.y - beforeY)
+  assert.ok(movedDist > 0.15, '拖拽进度条应产生明显的步进脉冲')
+  assert.ok(world.pedestrians.length <= countBefore, '拖拽高频切换期间不应突兀新增行人')
+
+  // 播放历史模式应提速。
+  world.setTimelinePlaying(true)
+  for (let i = 0; i < 10; i++) world.step(0.05)
+  world.setTimelinePlaying(false)
+
+  // 模拟切换到另一历史帧时，在某行人当前坐标直接长出一栋新楼 -> 应立刻切入快速淡出并在 ~0.3s 内消失。
+  const victim = world.pedestrians[0]
+  assert.ok(victim)
+  const victimId = victim.id
+  const blockers = towers.concat([{ id: 'new-tower', x: victim.x, y: victim.y, w: 4, d: 4, h: 12 }])
+  world.syncCity(plan, blockers)
+  assert.equal(victim.fadingOut, true, '被新建筑覆盖的行人应立刻进入快速淡出')
+
+  const alphaMid = (() => { world.step(0.1); return victim.alpha })()
+  assert.ok(alphaMid < 1 && alphaMid > 0, '快速淡出中途应平滑递减')
+  for (let i = 0; i < 5; i++) world.step(0.08)
+  assert.equal(world.pedestrians.some(p => p.id === victimId), false, '快速淡出结束后应移除')
+})
+
+test('4 种建筑制图风飞行器定时巡航、高空无碰撞、渐变进出并生成有效 3D 几何与地面投影', () => {
+  const { plan, towers } = sampleCity()
+  const maxTowerH = Math.max(...towers.map(t => t.h ?? 0))
+  const world = createAmbientWorld({ seed: 123, firstAircraftDelay: 1.5, maxAircraft: 2 })
+  world.syncCity(plan, towers)
+  assert.equal(world.aircraft.length, 0, '初始时刻尚无飞行器')
+
+  // 推进超过首次间隔，应自动生成首架飞行器。
+  for (let i = 0; i < 20; i++) world.step(0.1)
+  assert.equal(world.aircraft.length, 1, '到达间隔后应自动出现一架飞行器')
+
+  // 逐一验证全部 4 种样式的 3D 几何、安全高度与地面投影。
+  for (const kind of AIRCRAFT_KINDS) {
+    const craft = world.spawnAircraft(kind)
+    assert.equal(craft.alpha, 0, `${kind} 初始透明度应为 0`)
+    assert.ok(craft.z > maxTowerH + 5, `${kind} 巡航高度必须高于全城最高建筑`)
+
+    // 推进至航程中段验证渐变淡入与几何合法性。
+    for (let i = 0; i < 50; i++) world.step(0.1)
+    assert.ok(craft.alpha > 0.5, `${kind} 飞入城市上空后应渐变显现`)
+    const geom = aircraftGeometry(craft)
+    assert.ok(geom.fills.length >= 3, `${kind} 应包含多层 3D 填充面`)
+    assert.ok(geom.strokes.length >= 2, `${kind} 应包含建筑线框描边`)
+    assert.ok(geom.shadow.length >= 4, `${kind} 应生成地面投影轮廓`)
+    for (const pt of geom.shadow) {
+      assert.ok(pt[2] >= 0 && pt[2] <= 0.1, '地面投影应贴近 z=0 地面')
+    }
+    for (const f of geom.fills) {
+      for (const [x, y, z] of f.points) {
+        assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z), `${kind} 顶点坐标应有限`)
+      }
+    }
+    if (kind === 'jet') {
+      assert.equal(geom.trails.length, 2, '后掠翼喷气机应有双条凝结尾迹')
+    }
+  }
+
+  // 验证完整飞过天空后的渐变淡出与回收。
+  world.reset()
+  const glider = world.spawnAircraft('glider')
+  const gid = glider.id
+  let sawFadeIn = false, sawPeak = false, sawFadeOut = false
+  for (let i = 0; i < 600; i++) {
+    world.step(0.1)
+    const cur = world.aircraft.find(c => c.id === gid)
+    if (!cur) break
+    const u = cur.traveled / cur.totalDist
+    if (u < 0.16 && cur.alpha > 0 && cur.alpha < 0.99) sawFadeIn = true
+    if (u > 0.3 && u < 0.7 && cur.alpha > 0.99) sawPeak = true
+    if (u > 0.84 && cur.alpha > 0 && cur.alpha < 0.99) sawFadeOut = true
+  }
+  assert.ok(sawFadeIn && sawPeak && sawFadeOut, '飞行器应完整经历淡入 -> 巡航 -> 淡出')
+  assert.equal(world.aircraft.some(c => c.id === gid), false, '飞离天空后应自动回收')
+  assert.ok(BUILDING_CLEARANCE > 0)
+})

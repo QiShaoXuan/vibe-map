@@ -194,6 +194,10 @@ body.dark dialog.vm-guide {
   height: 100%;
   display: block;
 }
+.vg-preview-craft {
+  width: 82px;
+  height: 60px;
+}
 .vg-arch-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
 .vg-arch-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .vg-arch-head strong { font-size: 12.5px; color: var(--vg-ink); }

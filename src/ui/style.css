@@ -10,6 +10,9 @@ body.dark #search{color:#e4edf7}
 body.dark #search::placeholder,body.dark .menu small,body.dark #brand small{color:#8ca4bf}
 body.dark kbd{border-color:rgba(138,184,230,.26)}
 body.dark nav button:hover,body.dark footer button:hover,body.dark .menu button:hover,body.dark #results button:hover,body.dark button.active{background:rgba(74,180,198,.18);color:#66c4c0}
+body.dark #track.paused{color:#ebc264;background:rgba(235,194,100,.16)}
+body.dark #tip{background:rgba(14,23,36,.96);color:#e4edf7;border:1px solid rgba(138,184,230,.26)}
+body.dark .menu small{border-top-color:rgba(138,184,230,.18)}
 body.dark #timeline{background:linear-gradient(to right,#8ab8e6 var(--progress,100%),rgba(138,184,230,.24) var(--progress,100%)) center/100% 2.5px no-repeat}
 body.dark #timeline::-webkit-slider-thumb{background:#e4edf7}
 body.dark #play{color:#a8c2dc}

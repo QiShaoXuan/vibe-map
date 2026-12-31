@@ -8,12 +8,13 @@ export interface TimelineDeps {
   map: { clearEvents(): void; event(e: any): any }
   activity: (msg: ActivityEvent) => void
   onChange?: (id: string, msg: ActivityEvent) => void
+  onTimelineState?: (state: { playing?: boolean; scrubDelta?: number }) => void
   applyFrame: (frame: any, rev: string, historyResp?: any) => void
   icon: (button: any, name: string) => void
   note: (msg: string, duration?: number) => void
 }
 
-export function createTimeline({ $, get, manual, map, activity, onChange, applyFrame, icon, note }: TimelineDeps) {
+export function createTimeline({ $, get, manual, map, activity, onChange, onTimelineState, applyFrame, icon, note }: TimelineDeps) {
   const slider = $('timeline'), play = $('play'), live = $('live'), commit = $('commit')
   const requests = new Set<Promise<void>>()
   let frames: CommitFrame[] = [], cursor: number | null = null, shown: number | null = null
@@ -50,6 +51,7 @@ export function createTimeline({ $, get, manual, map, activity, onChange, applyF
     playing = on
     icon(play, on ? 'pause' : 'play')
     play.title = on ? '暂停' : '播放 Git 历史'
+    onTimelineState?.({ playing: on })
   }
   function cancel() {
     version++
@@ -113,8 +115,12 @@ export function createTimeline({ $, get, manual, map, activity, onChange, applyF
     return cursor === null ? 0 : cursor === frames.length - 1 ? null : cursor + 1
   }
   function select(index: number | null, delay = 0) {
+    const prevIdx = cursor ?? frames.length
+    const nextIdx = index ?? frames.length
+    const delta = nextIdx - prevIdx
     manual()
     pause()
+    if (delta !== 0) onTimelineState?.({ scrubDelta: delta })
     return seek(index, delay)
   }
   function stepHistory(delta: number) {

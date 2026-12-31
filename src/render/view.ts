@@ -5,6 +5,7 @@ import {flight,framing,overview,zoomPercent,zoomPitch,orbitStep,releaseOrbit,coa
 import {building,fileOrder,family} from '../city/architecture.ts'
 import {layout,heightFor,measure} from '../city/layout.ts'
 import {resolvePalette} from '../city/palette.ts'
+import {aircraftGeometry,createAmbientWorld} from '../city/ambient.ts'
 
 const clamp=(x,l,h)=>Math.min(h,Math.max(l,x))
 const escape=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
@@ -24,8 +25,9 @@ function contains(x,y,poly){
 export function city(canvas: any, handlers: any){
   let ctx=canvas.getContext('2d'),W,H,dpr,plan,data,network,manualTilt=false,towers=[],picked=[],selected,frame
   let angle=yaw,tilt=pitch,base=1,s=1,cx=0,cy=0,animation=0,hover=null,mouse,svg
-  let settings: any={links:'selected',names:true,loupe:false,zMode:false,space:false,cut:1,renderer:'auto',theme:'light'},gpu,useGPU,backend
-  let growthAnim=0,ghosts=[]
+  let settings: any={links:'selected',names:true,ambient:true,loupe:false,zMode:false,space:false,cut:1,renderer:'auto',theme:'light'},gpu,useGPU,backend
+  let growthAnim=0,ghosts=[],ambientLastMs=0
+  const ambient=createAmbientWorld()
   const pulses=[],activityGlow=new Map(),growthMarks=new Map()
   const pal=()=>resolvePalette(settings.theme)
   const project=p=>projectAt(p,tilt)
@@ -276,6 +278,7 @@ export function city(canvas: any, handlers: any){
       }
       return {...b,...lot,rank:measure({...b,fanIn:consumers.get(b.id)||0}).weight,h:targetH,targetH,fromH,changed}
     })
+    ambient.syncCity(plan,towers)
     growthAnim++
     if(initial){
       fit(false)
@@ -486,6 +489,78 @@ export function city(canvas: any, handlers: any){
     circle2d(head[0],head[1],clamp(.065*scalePx,.8,2.1),inkA,null,0)
     path([pt(-.13,.40),pt(0,.66),pt(.13,.44)],null,inkA,.68)
   }
+  function drawPedestrian(ped,scalePx){
+    if(ped.alpha<=.02)return
+    const p=pal()
+    const [sx,sy]=project([ped.x,ped.y,0])
+    if(sx<-24||sx>W+24||sy<-24||sy>H+24)return
+    const swing=ped.pauseLeft>0?0:Math.sin(ped.stride)*.11
+    const hx=ped.dx,hy=ped.dy
+    const sideX=-hy,sideY=hx
+    const pt=(along,side,z)=>project([ped.x+hx*along+sideX*side,ped.y+hy*along+sideY*side,z])
+    const inkA=p.ambient.pedInk
+    const coat=p.ambient.pedCoats[ped.variant]||p.ambient.pedCoats[0]
+    ctx.save()
+    ctx.globalAlpha*=ped.alpha
+    // 柔和落地微影，增强贴地真实感。
+    const sh=project([ped.x+.06,ped.y+.07,0])
+    circle2d(sh[0],sh[1],clamp(.09*scalePx,1.1,2.8),p.shadow,null,0)
+    // 摆动双腿与手臂。
+    path([pt(-swing,-.04,0),pt(0,0,.40),pt(swing,.04,0)],null,inkA,clamp(.065*scalePx,.75,1.25))
+    path([pt(0,0,.35),pt(0,0,.72)],null,coat,clamp(.115*scalePx,1.0,2.3))
+    const head=pt(0,0,.85)
+    circle2d(head[0],head[1],clamp(.068*scalePx,.85,2.2),inkA,null,0)
+    path([pt(swing*.85,-.11,.42),pt(0,0,.66),pt(-swing*.85,.11,.44)],null,inkA,clamp(.055*scalePx,.62,1.05))
+    ctx.restore()
+  }
+  function drawAircraftShadow(craft){
+    if(craft.alpha<=.02)return
+    const geom=aircraftGeometry(craft)
+    if(geom.shadow.length<3)return
+    const pts=geom.shadow.map(project)
+    const p=pal()
+    ctx.save()
+    ctx.globalAlpha=craft.alpha*p.ambient.craftShadowAlpha
+    path(pts,p.shadow,null,0,[],true)
+    ctx.restore()
+  }
+  function drawAircraftSky(craft){
+    if(craft.alpha<=.02)return
+    const geom=aircraftGeometry(craft)
+    const p=pal()
+    const [cxPt,cyPt]=project([craft.x,craft.y,craft.z])
+    if(cxPt<-180||cxPt>W+180||cyPt<-180||cyPt>H+180)return
+    ctx.save()
+    // 1. 渐隐航迹 / 喷气双凝结尾迹。
+    for(const trail of geom.trails){
+      const proj=trail.map(project)
+      const n=proj.length
+      const baseCol=craft.kind==='jet'?p.ambient.craftTrailJet:p.ambient.craftTrailLine
+      const baseW=craft.kind==='jet'?clamp(s*.10,1.0,2.4):clamp(s*.06,.65,1.25)
+      for(let i=0;i<n-1;i++){
+        const frac=(i+1)/n
+        const segAlpha=craft.alpha*frac*frac*(craft.kind==='jet'?.48:.34)
+        if(segAlpha<=.01)continue
+        path([proj[i],proj[i+1]],null,baseCol+segAlpha.toFixed(3)+')',baseW*(.45+.55*frac),craft.kind==='jet'?[]:[3,3])
+      }
+    }
+    // 2. 建筑图纸风半透明填充面与墨线骨架（统一走 palette.ts 浅/深色板）。
+    ctx.globalAlpha=craft.alpha
+    const fillMap={
+      top:p.ambient.craftFillTop,
+      side:p.ambient.craftFillSide,
+      accent:p.ambient.craftFillAccent,
+    }
+    const inkStroke=p.ambient.craftInk
+    const accentStroke=p.ambient.craftAccent
+    for(const f of geom.fills){
+      path(f.points.map(project),fillMap[f.shade],null,0,[],true)
+    }
+    for(const st of geom.strokes){
+      path(st.points.map(project),null,st.accent?accentStroke:inkStroke,st.width,st.dashed||[],!!st.closed)
+    }
+    ctx.restore()
+  }
   function ground(ordered,active){
     const p=pal()
     const secPrefix=plan.districts.length<=6
@@ -520,8 +595,8 @@ export function city(canvas: any, handlers: any){
       path(disk(radius*.82,.12),p.plazaWater,p.plazaWaterStroke,.5)
       path(disk(radius*.54,.14),null,p.plazaWaterStroke,.35,[2.5,3],true)
       path(disk(radius*.3,.17),p.plazaCore,p.plazaWaterStroke,.55)
-      if(s>8){
-        // Architectural scale figures strolling around the courtyard fountain (L4819_0.jpg).
+      if(s>8&&(svg||!settings.ambient)){
+        // 静态导出或关闭动态配景时，保留喷泉旁建筑比例配景人物。
         personAt(pl.x+radius*.95,pl.y+radius*.35,s)
         personAt(pl.x+radius*1.08,pl.y+radius*.52,s)
         if(s>12)personAt(pl.x-radius*.88,pl.y-radius*.25,s)
@@ -585,7 +660,7 @@ export function city(canvas: any, handlers: any){
           }
         }
       }
-      if(s>11&&b.files.length>1){
+      if(s>11&&b.files.length>1&&(svg||!settings.ambient)){
         personAt(b.x+.14*b.w,b.y+b.d/2+.38,s)
       }
       if(s>6){
@@ -736,7 +811,18 @@ export function city(canvas: any, handlers: any){
       const engine=useGPU?'WebGL 2':'Painter 2D'
       if(backend!==engine)handlers.backend?.(backend=engine)
     }
+    const nowStep=performance.now()
+    if(!svg&&settings.ambient&&!reducedMotion()){
+      const dtSec=ambientLastMs?Math.min(.12,Math.max(0,(nowStep-ambientLastMs)/1000)):.016
+      ambientLastMs=nowStep
+      ambient.step(dtSec)
+    }else if(!svg){
+      ambientLastMs=nowStep
+    }
     ground(ordered,active)
+    if(!svg&&settings.ambient&&ambient.aircraft.length){
+      for(const craft of ambient.aircraft)drawAircraftShadow(craft)
+    }
     if(settings.links==='selected'){
       const key=selected||hover?.id
       const depthLabels=[]
@@ -774,7 +860,14 @@ export function city(canvas: any, handlers: any){
       }
       ctx.globalAlpha=1
     }
+    const sortedPeds=(!svg&&settings.ambient&&s>6.5&&ambient.pedestrians.length)
+      ?ambient.pedestrians.slice().sort((a,b)=>depth(a)-depth(b)):[]
+    let pedIdx=0
     for(const b of ordered){
+      const bd=depth(b)
+      while(pedIdx<sortedPeds.length&&depth(sortedPeds[pedIdx])<bd){
+        drawPedestrian(sortedPeds[pedIdx++],s)
+      }
       if(b===active)continue
       const [x,y]=b.roof,r=(b.w+b.d)*s
       if(x+r<0||x-r>W||y-r>H||y+r+b.h*s<0)continue
@@ -788,6 +881,9 @@ export function city(canvas: any, handlers: any){
       structure(b,false,opacity)
       if(active&&svg)svg.push('</g>')
     }
+    while(pedIdx<sortedPeds.length){
+      drawPedestrian(sortedPeds[pedIdx++],s)
+    }
     if(active){
       if(!svg)ctx.globalAlpha=1
       if(useGPU)gpu.focus()
@@ -799,6 +895,9 @@ export function city(canvas: any, handlers: any){
     if(hovered)hoverOutline(hovered)
     if(active)selection(active)
     connections(byId)
+    if(!svg&&settings.ambient&&ambient.aircraft.length){
+      for(const craft of ambient.aircraft)drawAircraftSky(craft)
+    }
     // Prominent concentric red CycleHubMarker nestled above selected cyclic building (s1_L71.jpg).
     let activeHubY=null
     if(active&&active.cycle.length&&settings.links!=='none'){
@@ -1053,11 +1152,16 @@ export function city(canvas: any, handlers: any){
       badge('2.0×',x-14,y-r-8,p.ink,700,true)
       if(settings.zMode)badge('Enter 飞入 · 松开退出',x-52,y+r+12,p.selectWarn,650,true)
     }
-    // Unified animation scheduling: 60fps when VFX/growth active (no conflicting layer overwrite),
-    // lightweight cached-layer trails when idle.
+    // Unified animation scheduling: 60fps when VFX/growth active, gentle ~28fps when ambient life is active,
+    // lightweight cached-layer trails when ambient is disabled.
     if(hasLiveAnim||ghosts.length){
       if(trails.length&&!settings.loupe)flows(nowMs)
       if(!reducedMotion()&&!(typeof document!=='undefined'&&document.hidden))repaint()
+    }else if(settings.ambient&&!reducedMotion()&&towers.length){
+      if(trails.length&&!settings.loupe)flows(nowMs)
+      const hidden=typeof document!=='undefined'&&document.hidden
+      idle=setTimeout(()=>{ if(!frame&&typeof requestAnimationFrame==='function')repaint() },hidden?500:36)
+      ;(idle as any)?.unref?.()
     }else if(trails.length&&!settings.loupe&&!reducedMotion()){
       layer??=document.createElement('canvas')
       if(layer.width!==canvas.width||layer.height!==canvas.height){layer.width=canvas.width;layer.height=canvas.height}
@@ -1167,6 +1271,12 @@ export function city(canvas: any, handlers: any){
     cancel(){animation++},
     pan(dx,dy){animation++;cx+=dx;cy+=dy;repaint()},
     choose(id){selected=id;repaint()},configure(options){Object.assign(settings,options);repaint()},
+    timelineState(state: { playing?: boolean; scrubDelta?: number } = {}){
+      if(typeof state.playing==='boolean')ambient.setTimelinePlaying(state.playing)
+      if(typeof state.scrubDelta==='number'&&state.scrubDelta!==0)ambient.onTimelineScrub(state.scrubDelta)
+      if(settings.ambient)repaint()
+    },
+    ambientInfo(){ return { pedestrians: ambient.pedestrians.length, aircraft: ambient.aircraft.map(c=>({ kind: c.kind, z: c.z, alpha: c.alpha })) } },
     clearEvents(){pulses.length=0;activityGlow.clear();repaint()},
     event(e){
       const id=activityTarget(data,e.path)

@@ -173,3 +173,34 @@
   .vm-reader .vr-find { width: 100% }
   .vm-reader .vr-rev { display: none }
 }
+
+body.dark .vm-reader {
+  --vr-muted: #8ca4bf;
+  --vr-border: rgba(138, 184, 230, .20);
+  --vr-blue: #66c4c0;
+  color: #e4edf7;
+  background: #0e1724;
+  border-color: rgba(138, 184, 230, .24);
+  box-shadow: 0 20px 64px rgba(2, 6, 14, .65);
+  color-scheme: dark;
+}
+body.dark .vm-reader::backdrop { background: transparent; backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px) }
+body.dark .vm-reader .vr-rev { background: #162438; color: #9db4cc }
+body.dark .vm-reader button { color: #a8c2dc }
+body.dark .vm-reader button:hover:enabled { background: rgba(74, 180, 198, .16); color: #66c4c0 }
+body.dark .vm-reader .vr-bar,
+body.dark .vm-reader .vr-bottom { background: #111d2d }
+body.dark .vm-reader .vr-mode { background: #162438 }
+body.dark .vm-reader [aria-pressed=true] { background: #0e1724; color: #66c4c0; box-shadow: 0 1px 3px rgba(0, 0, 0, .35) }
+body.dark .vm-reader .vr-find,
+body.dark .vm-reader .vr-bottom input { background: #0b121d; border-color: rgba(138, 184, 230, .24); color: #e4edf7 }
+body.dark .vm-reader .vr-scroll { scrollbar-color: rgba(138, 184, 230, .28) transparent }
+body.dark .vm-reader .vr-row { --vr-bg: #0e1724; --vr-gutter: #111d2d }
+body.dark .vm-reader .vr-gutter { color: #6c87a4 }
+body.dark .vm-reader .vr-row.added { --vr-bg: rgba(46, 160, 108, .16); --vr-gutter: rgba(46, 160, 108, .24); color: #7ce0b2 }
+body.dark .vm-reader .vr-row.removed { --vr-bg: rgba(240, 100, 84, .16); --vr-gutter: rgba(240, 100, 84, .24); color: #f6a096 }
+body.dark .vm-reader .vr-row.hunk { --vr-bg: rgba(74, 180, 198, .14); color: #7bb0e4 }
+body.dark .vm-reader .vr-row.vr-target { --vr-gutter: rgba(123, 176, 228, .24); box-shadow: inset 0 0 0 100vmax rgba(123, 176, 228, .10) }
+body.dark .vm-reader .vr-target .vr-gutter { color: #9ec8f2; box-shadow: inset 3px 0 #5ad0e2 }
+body.dark .vm-reader mark { background: rgba(235, 194, 100, .32); color: #fff2cc }
+body.dark .vm-reader .vr-active { background: #ebc264; color: #16181c }

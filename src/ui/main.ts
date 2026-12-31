@@ -20,6 +20,8 @@ const icons: Record<string, string> = {
   compass: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M16 7l-2 7-6 3 2-7Z',
   layers: 'M2 7l10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5',
   export: 'M12 3v12m-5-5 5 5 5-5M4 15v6h16v-6',
+  moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z',
+  sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41',
   info: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 16v-4M12 8h.01',
   play: 'M6 4l13 8-13 8Z', pause: 'M6 5h3v14H6ZM15 5h3v14h-3Z', left: 'M15 6l-6 6 6 6', right: 'M9 6l6 6-6 6',
 }
@@ -43,14 +45,14 @@ function loadPrefs() {
     const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || 'null')
     if (!saved || typeof saved !== 'object') return
     for (const id of ['links', 'theme', 'renderer']) if (saved[id] != null && $(id)) $(id).value = saved[id]
-    for (const id of ['types', 'manifestEntries', 'names']) if (typeof saved[id] === 'boolean' && $(id)) $(id).checked = saved[id]
+    for (const id of ['types', 'manifestEntries', 'names', 'ambient']) if (typeof saved[id] === 'boolean' && $(id)) $(id).checked = saved[id]
   } catch { /* 忽略不可用的本地存储 */ }
 }
 function savePrefs() {
   try {
     localStorage.setItem(PREFS_KEY, JSON.stringify({
       links: $('links').value, theme: $('theme').value, renderer: $('renderer').value,
-      types: $('types').checked, manifestEntries: $('manifestEntries').checked, names: $('names').checked,
+      types: $('types').checked, manifestEntries: $('manifestEntries').checked, names: $('names').checked, ambient: $('ambient').checked,
     }))
   } catch { /* 忽略隐私模式限制 */ }
 }
@@ -141,6 +143,9 @@ const { pause, goLive, stepHistory, isLive, receive, disconnect, refresh } = cre
   $, get, icon, note, map, manual: () => manual(), activity: msg => activity(msg),
   onChange(id) {
     director.track(id)
+  },
+  onTimelineState(state) {
+    map.timelineState?.(state)
   },
   applyFrame(frame, target, h) {
     if (h) {
@@ -244,6 +249,7 @@ $('demoVfx').onclick = () => {
 
 $('links').onchange = (e: any) => { map.configure({ links: e.target.value }); savePrefs() }
 $('names').onchange = (e: any) => { map.configure({ names: e.target.checked }); savePrefs() }
+$('ambient').onchange = (e: any) => { map.configure({ ambient: e.target.checked }); savePrefs() }
 $('loupe').onchange = () => loupe(holdingZ)
 
 function currentTheme(): ThemeMode {
@@ -254,9 +260,21 @@ function applyTheme(persist = true) {
   const dark = currentTheme() === 'dark'
   document.body.classList.toggle('dark', dark)
   map.configure({ theme: dark ? 'dark' : 'light' })
+  const btn = $('themeToggle')
+  if (btn) {
+    icon(btn, dark ? 'sun' : 'moon')
+    btn.setAttribute('aria-pressed', String(dark))
+    btn.title = dark ? '切换为浅色 · Archival Rag (D)' : '切换为深色 · Deep Cyanotype (D)'
+  }
   if (persist) savePrefs()
 }
+function toggleTheme() {
+  $('theme').value = currentTheme() === 'dark' ? 'light' : 'dark'
+  applyTheme(true)
+  note(currentTheme() === 'dark' ? '已切换至深色蓝图 · Deep Cyanotype' : '已切换至浅色纸纹 · Archival Rag', 1600)
+}
 $('theme').onchange = () => applyTheme(true)
+$('themeToggle').onclick = () => { menu(); toggleTheme() }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if ($('theme').value === 'auto') applyTheme(false) })
 $('renderer').onchange = (e: any) => { map.configure({ renderer: e.target.value }); savePrefs() }
 $('track').onclick = follow
@@ -264,7 +282,7 @@ $('follow').onchange = follow
 $('types').onchange = () => { savePrefs(); rebuild() }
 $('manifestEntries').onchange = () => { savePrefs(); rebuild() }
 loadPrefs()
-map.configure({ links: $('links').value, names: $('names').checked, renderer: $('renderer').value })
+map.configure({ links: $('links').value, names: $('names').checked, ambient: $('ambient').checked, renderer: $('renderer').value })
 applyTheme(false)
 
 $('cut').oninput = (e: any) => {
@@ -365,6 +383,7 @@ document.addEventListener('keydown', e => {
   else if (key === '0' || key === 'r') $('home').click()
   if (key === 'z') loupe(true)
   if (key === 'l') $('loupe').click()
+  if (key === 'd') toggleTheme()
   if (key === 'e') $('export').click()
   if (e.key === '?') { e.preventDefault(); $('about').click() }
 })
